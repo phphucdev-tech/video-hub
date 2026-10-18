@@ -38,6 +38,9 @@ http {
         location ^~ /videos/ { return 404; }
         location ^~ /thumbnails/ { return 404; }
         location ~* \.(json|log|md|sh|example|txt|lock|tmp|part|bak|key)$ { return 404; }
+        # Includes and CLI tools are never web entry points (scanner.php would run ffmpeg over the whole library).
+        location ~ ^/(config|config\.example|lib|scanner)\.php$ { return 404; }
+        location ^~ /partials/ { return 404; }
 
         # ── Static assets — cache 7 ngày ──────────────────────────
         location ~* \.(css|js|svg|ico|webp|jpg|png|woff2?)$ {
