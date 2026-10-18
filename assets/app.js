@@ -1,1241 +1,1450 @@
-// ═══════════════════════════════════════════════════════════════
-// VHHUB — app.js (Enhanced Edition)
-// ═══════════════════════════════════════════════════════════════
+// VHHub front-end. One file, no build step: shared utilities, then the library page, the uploader and the player.
+'use strict';
 
-// ── TOP LOADING BAR MANAGER ─────────────────────────────────
-const TopBar = {
-  el: null,
-  init() {
-    if (this.el) return;
-    this.el = document.createElement('div');
-    this.el.id = 'topLoadingBar';
-    document.body.appendChild(this.el);
-  },
-  show() {
-    this.init();
-    this.el.style.opacity = '1';
-    this.el.style.width = '20%';
-    setTimeout(() => { if (this.el.style.width === '20%') this.el.style.width = '60%'; }, 200);
-  },
-  done() {
-    if (!this.el) return;
-    this.el.style.width = '100%';
-    setTimeout(() => {
-      this.el.style.opacity = '0';
-      setTimeout(() => { this.el.style.width = '0%'; }, 400);
-    }, 300);
-  }
-};
+(() => {
+  const API_URL = 'api.php';
+  const KEYS = {
+    favorites: 'vhub_favorites',
+    history: 'vhub_history',
+    view: 'vhub_viewmode',
+    blur: 'vhub_global_blur',
+    volume: 'vhub_volume',
+    listCache: 'vhhub_list_v2',
+    progressPrefix: 'video_progress_',
+  };
+  const HISTORY_LIMIT = 50;
+  const CONTINUE_MIN_PCT = 3;
+  const CONTINUE_MAX_PCT = 95;
+  const CONTINUE_LIMIT = 8;
+  const SUGGEST_LIMIT = 12;
+  const LOW_DISK_BYTES = 2 * 1024 ** 3;
+  const VIDEO_EXTENSIONS = ['mp4', 'mkv', 'avi', 'mov', 'webm', 'm4v'];
 
-// ── SHARE SYSTEM ─────────────────────────────────────────────
-async function handleShareLink(path) {
-  TopBar.show();
-  try {
-    const r = await fetch(`api.php?action=get_share_link&path=${encodeURIComponent(path)}`);
-    const res = await r.json();
-    if (res.success && res.link) {
-      await navigator.clipboard.writeText(res.link);
-      showToast('Đã copy link công khai vào clipboard!', 'success');
-    } else {
-      showToast('Không thể tạo link share', 'error');
-    }
-  } catch (e) {
-    showToast('Lỗi khi chia sẻ', 'error');
-  } finally {
-    TopBar.done();
-  }
-}
+  // ── Utilities ──────────────────────────────────────────────
+  const $ = (selector, root = document) => root.querySelector(selector);
+  const $$ = (selector, root = document) => Array.from(root.querySelectorAll(selector));
 
-// ── TOAST ────────────────────────────────────────────────────
-function showToast(msg, type = 'success', duration = 3000) {
-  const c = document.getElementById('toastContainer');
-  if (!c) return;
-  const t = document.createElement('div');
-  t.className = `toast ${type}`;
-  t.textContent = msg;
-  c.appendChild(t);
-  setTimeout(() => {
-    t.style.opacity = '0';
-    t.style.transform = 'translateX(110%)';
-    t.style.transition = '.3s';
-    setTimeout(() => t.remove(), 320);
-  }, duration);
-}
-
-// ── HELPERS ───────────────────────────────────────────────────
-function formatTime(s) {
-  if (isNaN(s)) return '00:00';
-  const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), ss = Math.floor(s % 60);
-  return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${String(ss).padStart(2, '0')}` : `${String(m).padStart(2, '0')}:${String(ss).padStart(2, '0')}`;
-}
-function formatBytes(b) {
-  if (!+b) return '0 B';
-  const k = 1024, s = ['B', 'KB', 'MB', 'GB', 'TB'], i = Math.floor(Math.log(b) / Math.log(k));
-  return `${(b / Math.pow(k, i)).toFixed(1)} ${s[i]}`;
-}
-function escHtml(s) {
-  return s ? s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;') : '';
-}
-function fmtSize(b) { return formatBytes(b); }
-function debounce(fn, ms) {
-  let t;
-  return function (...args) { clearTimeout(t); t = setTimeout(() => fn.apply(this, args), ms); };
-}
-
-// Tính độ tương đồng tên clip dựa trên token overlap (0..1)
-function nameSimilarity(a, b) {
-  const tok = s => s.toLowerCase()
-    .replace(/\.[^.]+$/, '')
-    .split(/[\s\-_.,()[\]]+/)
-    .filter(t => t.length > 1);
-  const ta = tok(a), tb = new Set(tok(b));
-  if (!ta.length || !tb.size) return 0;
-  const matches = ta.filter(t => tb.has(t)).length;
-  return matches / Math.max(ta.length, tb.size);
-}
-
-// ── LOCAL STORAGE KEYS ────────────────────────────────────────
-const FAV_KEY = 'vhub_favorites';
-const HIST_KEY = 'vhub_history';
-const VIEW_KEY = 'vhub_viewmode';
-const BLUR_ALL_KEY = 'vhub_global_blur';
-
-function getFavs() { return JSON.parse(localStorage.getItem(FAV_KEY) || '[]'); }
-function setFavs(f) { localStorage.setItem(FAV_KEY, JSON.stringify(f)); updateFavBadge(); }
-function toggleFav(name) {
-  let f = getFavs();
-  let added = false;
-  if (f.includes(name)) {
-    f = f.filter(x => x !== name);
-    showToast('Đã xóa khỏi yêu thích', 'info');
-  } else {
-    f.push(name);
-    showToast('Đã thêm vào yêu thích', 'success');
-    added = true;
-  }
-  setFavs(f);
-  return added;
-}
-function updateFavBadge() {
-  const b = document.getElementById('favCount');
-  if (b) b.textContent = getFavs().length;
-}
-function getHistory() { return JSON.parse(localStorage.getItem(HIST_KEY) || '[]'); }
-function addToHistory(name, path, title) {
-  let h = getHistory();
-  h = h.filter(x => x.name !== name);
-  h.unshift({ name, path, title, time: Date.now() });
-  if (h.length > 50) h = h.slice(0, 50);
-  localStorage.setItem(HIST_KEY, JSON.stringify(h));
-}
-function getProgress(path) {
-  const p = localStorage.getItem('video_progress_' + path);
-  if (!p) return null;
-  try {
-    const pp = p.split('|');
-    return pp.length === 2 ? { currentTime: parseFloat(pp[0]), duration: parseFloat(pp[1]) } : { currentTime: parseFloat(p), duration: 0 };
-  } catch (e) { return null; }
-}
-function isGlobalBlur() { return localStorage.getItem(BLUR_ALL_KEY) === 'true'; }
-function setGlobalBlur(val) { localStorage.setItem(BLUR_ALL_KEY, val); }
-
-// ═══════════════════════════════════════════════════════════════
-// MULTI-FILE CHUNKED UPLOADER
-// ═══════════════════════════════════════════════════════════════
-(function () {
-  const CHUNK_SIZE = 8 * 1024 * 1024; // 8MB
-  const MAX_PARALLEL = 3;             // số file upload cùng lúc
-  const CHUNK_PARALLEL = 4;           // số chunk song song mỗi file
-
-  let queue = [];
-  let running = 0;
-  let isCanceled = false;
-  const activeXhrs = new Set();
-
-  const modal = document.getElementById('uploadModal');
-  const dropZone = document.getElementById('uploadDropZone');
-  const fileInput = document.getElementById('videoFileInput');
-  const browseLink = document.getElementById('uploadBrowseLink');
-  const queueEl = document.getElementById('uploadQueue');
-  const startBtn = document.getElementById('uploadStartBtn');
-  const stopBtn = document.getElementById('uploadStopBtn');
-  const clearBtn = document.getElementById('uploadClearBtn');
-  const summaryEl = document.getElementById('uploadSummary');
-  const openBtn = document.getElementById('openUploadBtn');
-  const closeBtn = document.getElementById('closeUploadBtn');
-  const minimizeBtn = document.getElementById('minimizeUploadBtn');
-  const conflictDlg = document.getElementById('conflictDialog');
-  const optionsDiv = document.getElementById('uploadOptions');
-
-  if (!openBtn) return;
-
-  openBtn.addEventListener('click', () => { if (modal) modal.style.display = 'block'; });
-  
-  if (closeBtn) closeBtn.addEventListener('click', () => {
-    if (running > 0) {
-      if (confirm('Đang có video tải lên. Bạn có muốn dừng tất cả và thoát không?')) {
-        stopAllUploads();
-        closeModal();
-      }
-    } else closeModal();
-  });
-  
-  if (minimizeBtn) minimizeBtn.addEventListener('click', () => { if (modal) modal.style.display = 'none'; showToast('Đang tải lên dưới nền', 'info'); });
-  
-  window.addEventListener('click', e => { if (modal && e.target === modal) modal.style.display = 'none'; });
-
-  function closeModal() { if (running > 0) return; if (modal) modal.style.display = 'none'; resetQueue(); }
-
-  function stopAllUploads() {
-    isCanceled = true;
-    activeXhrs.forEach(xhr => xhr.abort());
-    activeXhrs.clear();
-    // Only mark uploading items as error, keep pending as pending for restart
-    queue.forEach(item => { if (['uploading', 'checking'].includes(item.status)) item.status = 'error'; });
-    running = 0;
-    renderQueue();
-    showToast('Đã dừng tải lên', 'warning');
-    if (stopBtn) stopBtn.style.display = 'none';
-    if (clearBtn) clearBtn.style.display = 'block';
+  function escapeHtml(value) {
+    return String(value ?? '')
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
   }
 
-  if (stopBtn) stopBtn.addEventListener('click', stopAllUploads);
-
-  if (dropZone) {
-    dropZone.addEventListener('dragover', e => { e.preventDefault(); dropZone.classList.add('dragover'); });
-    dropZone.addEventListener('dragleave', () => dropZone.classList.remove('dragover'));
-    dropZone.addEventListener('drop', e => { e.preventDefault(); dropZone.classList.remove('dragover'); addFiles(Array.from(e.dataTransfer.files)); });
-  }
-  if (browseLink) browseLink.addEventListener('click', e => e.stopPropagation());
-  if (fileInput) fileInput.addEventListener('change', () => { addFiles(Array.from(fileInput.files)); fileInput.value = ''; });
-
-  function addFiles(files) {
-    const exts = ['mp4', 'mkv', 'avi', 'mov', 'webm', 'm4v', 'flv', 'wmv', 'ts'];
-    files.forEach(f => {
-      const ext = f.name.split('.').pop().toLowerCase();
-      if (!exts.includes(ext)) return;
-      if (queue.find(q => q.file.name === f.name && q.status === 'pending')) return;
-      queue.push({ file: f, id: crypto.randomUUID(), status: 'pending', progress: 0 });
-    });
-    renderQueue();
+  function formatBytes(bytes) {
+    const value = Number(bytes);
+    if (!Number.isFinite(value) || value <= 0) return '0 B';
+    const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+    const exponent = Math.min(Math.floor(Math.log(value) / Math.log(1024)), units.length - 1);
+    const scaled = value / 1024 ** exponent;
+    return `${scaled.toLocaleString('vi-VN', { maximumFractionDigits: exponent >= 3 ? 1 : 0 })} ${units[exponent]}`;
   }
 
-  function renderQueue() {
-    if (!queueEl || !optionsDiv || !startBtn || !clearBtn || !summaryEl) return;
-    const empty = queue.length === 0;
-    queueEl.style.display = empty ? 'none' : 'flex';
-    optionsDiv.style.display = empty ? 'none' : 'block';
-    startBtn.style.display = (empty || running > 0) ? 'none' : 'flex';
-    clearBtn.style.display = (empty || running > 0) ? 'none' : 'block';
-    if (empty) { summaryEl.textContent = ''; return; }
-
-    const sortedQueue = [...queue].sort((a, b) => {
-      const order = { uploading: 0, checking: 1, pending: 2, done: 3, error: 4, skipped: 5 };
-      return (order[a.status] ?? 99) - (order[b.status] ?? 99);
-    });
-
-    queueEl.innerHTML = sortedQueue.map(item => `
-      <div id="qi-${item.id}" style="border:1px solid var(--border);padding:10px 12px;">
-        <div style="display:flex;align-items:center;gap:8px;margin-bottom:6px;">
-          <span style="flex:1;font-size:13px;font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${escHtml(item.file.name)}">${escHtml(item.file.name)}</span>
-          <span style="font-size:11px;color:var(--text-gray);white-space:nowrap;">${fmtSize(item.file.size)}</span>
-          <span id="qi-status-${item.id}" style="font-size:11px;font-weight:600;${statusColor(item.status)}">${statusLabel(item.status)}</span>
-          ${item.status === 'pending' ? `<button onclick="removeQueueItem('${item.id}')" style="background:none;border:none;cursor:pointer;color:var(--text-gray);font-size:16px;">×</button>` : ''}
-        </div>
-        <div style="height:3px;background:var(--border);overflow:hidden;">
-          <div id="qi-bar-${item.id}" style="height:100%;background:linear-gradient(90deg,var(--accent),#ff7eb3);width:${item.progress}%;transition:width .15s;"></div>
-        </div>
-      </div>
-    `).join('');
-    const total = queue.length, done = queue.filter(q => q.status === 'done').length, err = queue.filter(q => q.status === 'error').length;
-    summaryEl.textContent = running > 0 ? `Đang upload... ${done}/${total} hoàn thành` :
-      `${total} file · ${fmtSize(queue.reduce((s, q) => s + q.file.size, 0))}${err > 0 ? ` · ${err} lỗi`: ''}`;
+  function formatTime(totalSeconds) {
+    if (!Number.isFinite(totalSeconds) || totalSeconds < 0) return '00:00';
+    const hours = Math.floor(totalSeconds / 3600);
+    const minutes = Math.floor((totalSeconds % 3600) / 60);
+    const seconds = Math.floor(totalSeconds % 60);
+    const mm = String(minutes).padStart(2, '0');
+    const ss = String(seconds).padStart(2, '0');
+    return hours > 0 ? `${hours}:${mm}:${ss}` : `${mm}:${ss}`;
   }
 
-  window.removeQueueItem = function (id) { queue = queue.filter(q => q.id !== id); renderQueue(); };
-  function resetQueue() { queue = []; renderQueue(); }
-
-  if (startBtn) startBtn.addEventListener('click', startUploads);
-  if (clearBtn) clearBtn.addEventListener('click', resetQueue);
-
-  async function startUploads() {
-    let pending = queue.filter(q => ['pending', 'error'].includes(q.status));
-    if (!pending.length) return;
-    isCanceled = false; // RESET isCanceled
-    if (startBtn) startBtn.style.display = 'none'; 
-    if (clearBtn) clearBtn.style.display = 'none'; 
-    if (stopBtn) stopBtn.style.display = 'flex';
-    pending.sort((a, b) => a.file.size - b.file.size);
-    running = pending.length;
-    const conflictMode = document.querySelector('input[name="conflictMode"]:checked')?.value || 'ask';
-    
-    // Robust Worker Pool for files
-    const items = [...pending];
-    const pool = [];
-    for (let i = 0; i < Math.min(MAX_PARALLEL, items.length); i++) {
-        pool.push(worker());
-    }
-    
-    async function worker() {
-        while (items.length > 0 && !isCanceled) {
-            const item = items.shift();
-            await uploadFile(item, conflictMode);
-        }
-    }
-    
-    await Promise.all(pool);
-    
-    running = 0;
-    const done = queue.filter(q => q.status === 'done').length;
-    const err = queue.filter(q => q.status === 'error').length;
-    showToast(`Upload xong: ${done} thành công${err > 0 ? `, ${err} lỗi` : ''}`, err > 0 ? 'warning' : 'success');
-    if (summaryEl) summaryEl.textContent = `Hoàn tất: ${done}/${queue.length} thành công`;
-    if (clearBtn) clearBtn.style.display = 'block'; 
-    if (stopBtn) stopBtn.style.display = 'none';
-    if (typeof loadVideos === 'function') loadVideos(true);
+  function formatDuration(seconds) {
+    if (!Number.isFinite(seconds) || seconds <= 0) return '';
+    if (seconds < 60) return `${Math.ceil(seconds)} giây`;
+    if (seconds < 3600) return `${Math.ceil(seconds / 60)} phút`;
+    return `${Math.floor(seconds / 3600)} giờ ${Math.ceil((seconds % 3600) / 60)} phút`;
   }
 
-  function askConflict(fileName) {
-    return new Promise(resolve => {
-      const fnEl = document.getElementById('conflictFileName');
-      if (fnEl) fnEl.textContent = fileName;
-      if (conflictDlg) conflictDlg.style.display = 'flex';
-      let resolved = false;
-      const cleanup = (val) => { 
-        if (resolved) return; resolved = true;
-        if (conflictDlg) conflictDlg.style.display = 'none'; 
-        resolve(val);
-      };
-      const btnOverwrite = document.getElementById('conflictOverwrite');
-      const btnKeepBoth = document.getElementById('conflictKeepBoth');
-      const btnSkip = document.getElementById('conflictSkip');
-      if (btnOverwrite) btnOverwrite.onclick = () => cleanup('overwrite');
-      if (btnKeepBoth) btnKeepBoth.onclick = () => cleanup('keepboth');
-      if (btnSkip) btnSkip.onclick = () => cleanup('skip');
-      // If dialog is closed without choice (Bug 7)
-      window.addEventListener('click', e => { if (e.target === conflictDlg) cleanup('skip'); }, { once: true });
-    });
-  }
+  const formatDate = (unixSeconds) => new Date(unixSeconds * 1000).toLocaleDateString('vi-VN');
 
-  async function uploadFile(item, conflictMode) {
-    if (isCanceled) return;
-    item.status = 'checking'; updateItemUI(item);
-    const checkRes = await fetch(`api.php?action=check_exists&file=${encodeURIComponent(item.file.name)}`).then(r => r.json()).catch(() => ({ exists: false }));
-    let overwrite = false, keepBoth = false;
-    if (checkRes.exists) {
-      if (isCanceled) return;
-      let action = conflictMode;
-      if (conflictMode === 'ask') action = await askConflict(item.file.name);
-      if (action === 'skip') { item.status = 'skipped'; updateItemUI(item); return; }
-      if (action === 'overwrite') overwrite = true;
-      if (action === 'keepboth') keepBoth = true;
-    }
-    if (isCanceled) return;
-    item.status = 'uploading'; updateItemUI(item);
-    const file = item.file;
-    const totalChunks = Math.ceil(file.size / CHUNK_SIZE);
-    const uploadId = item.id;
-    const chunkProgress = new Array(totalChunks).fill(0);
-
-    async function uploadChunkWithRetry(ci, retryCount = 3) {
-      for (let attempt = 0; attempt <= retryCount; attempt++) {
-        if (isCanceled) throw new Error('Aborted');
-        try {
-          const start = ci * CHUNK_SIZE;
-          const chunk = file.slice(start, start + CHUNK_SIZE);
-          const fd = new FormData();
-          fd.append('chunk', chunk, 'chunk');
-          fd.append('fileName', file.name);
-          fd.append('chunkIndex', ci);
-          fd.append('totalChunks', totalChunks);
-          fd.append('uploadId', uploadId);
-          fd.append('overwrite', overwrite ? 'true' : 'false');
-          fd.append('keepBoth', keepBoth ? 'true' : 'false');
-          const res = await xhrChunk('api.php?action=upload_chunk', fd, pct => {
-            chunkProgress[ci] = pct / 100;
-            const total = chunkProgress.reduce((s, p) => s + p, 0);
-            item.progress = (total / totalChunks) * 100;
-            updateItemUI(item);
-          });
-          if (!res.success) throw new Error(res.error || 'Chunk failed');
-          return res;
-        } catch (e) {
-          if (attempt === retryCount || isCanceled) throw e;
-          await new Promise(r => setTimeout(r, 1000 * (attempt + 1))); // Exponential backoff
-        }
-      }
-    }
-
-    try {
-      const chunkIndices = Array.from({ length: totalChunks }, (_, i) => i);
-      const chunkPool = [];
-      for (let i = 0; i < Math.min(CHUNK_PARALLEL, chunkIndices.length); i++) {
-          chunkPool.push(chunkWorker());
-      }
-      
-      async function chunkWorker() {
-          while (chunkIndices.length > 0 && !isCanceled) {
-              const ci = chunkIndices.shift();
-              await uploadChunkWithRetry(ci);
-          }
-      }
-      
-      await Promise.all(chunkPool);
-      if (isCanceled) throw new Error('Aborted');
-      item.status = 'done'; item.progress = 100;
-    } catch (e) {
-      item.status = 'error'; item.errorMsg = e.message;
-    }
-    updateItemUI(item); renderQueue();
-  }
-
-  function xhrChunk(url, fd, onProgress) {
-    return new Promise((resolve, reject) => {
-      if (isCanceled) return reject(new Error('Aborted'));
-      const xhr = new XMLHttpRequest();
-      activeXhrs.add(xhr);
-      xhr.open('POST', url, true);
-      xhr.upload.onprogress = ev => { if (ev.lengthComputable) onProgress((ev.loaded / ev.total) * 100); };
-      xhr.onload = () => { activeXhrs.delete(xhr); try { resolve(JSON.parse(xhr.responseText)); } catch (e) { reject(new Error('Parse error')); } };
-      xhr.onerror = () => { activeXhrs.delete(xhr); reject(new Error('Network error')); };
-      xhr.onabort = () => { activeXhrs.delete(xhr); reject(new Error('Aborted')); };
-      xhr.send(fd);
-    });
-  }
-
-  function updateItemUI(item) {
-    const bar = document.getElementById(`qi-bar-${item.id}`);
-    const st = document.getElementById(`qi-status-${item.id}`);
-    if (bar) bar.style.width = item.progress + '%';
-    if (st) { st.textContent = statusLabel(item.status); st.style.cssText = statusColor(item.status); }
-    if (summaryEl) {
-        const total = queue.length, done = queue.filter(q => q.status === 'done').length;
-        if (running > 0) summaryEl.textContent = `Đang upload... ${done}/${total} hoàn thành`;
-    }
-  }
-
-  function statusLabel(s) { return { pending: 'Chờ', checking: 'Kiểm tra', uploading: 'Đang up', done: 'Xong', error: 'Lỗi', skipped: 'Bỏ qua' }[s] || s; }
-  function statusColor(s) { return { done: 'color:#4ade80;', error: 'color:#f87171;', uploading: 'color:var(--accent);', skipped: 'color:var(--text-gray);' }[s] || 'color:var(--text-gray);'; }
-})();
-
-// ═══════════════════════════════════════════════════════════════
-// INDEX PAGE LOGIC
-// ═══════════════════════════════════════════════════════════════
-if (document.getElementById('videoGrid')) {
-  let allVideos = [];
-  let currentTab = 'all';
-  let currentView = localStorage.getItem(VIEW_KEY) || 'grid';
-  let isSelectingMode = false;
-  let selectedFiles = new Set();
-
-  // ── THUMBNAIL LAZY-LOAD ─────────────────────────────────
-  const thumbCache = new Map(); // url → true (loaded OK this session)
-  const gridObservers = {};     // gridId → IntersectionObserver
-
-  function loadThumbImg(img, wrapper, attempt) {
-    if (attempt === undefined) attempt = 0;
-    const src = img.dataset.src;
-    if (!src) return;
-    if (thumbCache.has(src)) {
-      img.src = src;
-      img.removeAttribute('data-src');
-      wrapper.classList.remove('thumb-loading');
-      return;
-    }
-    const tmp = new Image();
-    tmp.onload = () => {
-      thumbCache.set(src, true);
-      if (img.isConnected) {
-        img.src = src;
-        img.removeAttribute('data-src');
-        wrapper.classList.remove('thumb-loading');
-      }
+  function debounce(fn, waitMs) {
+    let timerId = 0;
+    return (...args) => {
+      clearTimeout(timerId);
+      timerId = setTimeout(() => fn(...args), waitMs);
     };
-    tmp.onerror = () => {
-      if (attempt < 3 && img.isConnected) {
-        setTimeout(() => loadThumbImg(img, wrapper, attempt + 1), 1000 * (attempt + 1));
-      } else if (img.isConnected) {
-        wrapper.classList.remove('thumb-loading');
-      }
-    };
-    // bust cache only on retry so the browser doesn't re-download on first attempt
-    tmp.src = attempt > 0 ? src + '&_r=' + attempt : src;
   }
 
-  function observeThumbsInGrid(gridId) {
-    if (gridObservers[gridId]) gridObservers[gridId].disconnect();
-    const grid = document.getElementById(gridId);
-    if (!grid) return;
-    if (!('IntersectionObserver' in window)) {
-      grid.querySelectorAll('img[data-src]').forEach(img => {
-        const w = img.closest('.thumbnail-wrapper');
-        if (w) loadThumbImg(img, w);
-      });
-      return;
-    }
-    const obs = new IntersectionObserver((entries, o) => {
-      entries.forEach(entry => {
-        if (!entry.isIntersecting) return;
-        o.unobserve(entry.target);
-        const img = entry.target.querySelector('img[data-src]');
-        if (img) loadThumbImg(img, entry.target);
-      });
-    }, { rootMargin: '300px 0px', threshold: 0 });
-    gridObservers[gridId] = obs;
-    grid.querySelectorAll('.thumbnail-wrapper.thumb-loading').forEach(w => obs.observe(w));
-  }
+  const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-  updateFavBadge();
-
-  const mobSearchBtn = document.getElementById('mobileSearchBtn');
-  const searchBarContainer = document.getElementById('searchBarContainer');
-  if (mobSearchBtn) {
-    mobSearchBtn.addEventListener('click', () => {
-      if (searchBarContainer) {
-        searchBarContainer.classList.toggle('active');
-        if (searchBarContainer.classList.contains('active')) {
-          const si = document.getElementById('searchInput');
-          if (si) si.focus();
-        }
-      }
-    });
-  }
-
-  window.addEventListener('scroll', () => {
-    const h = document.getElementById('mainHeader');
-    if (h) h.classList.toggle('scrolled', window.scrollY > 10);
-  });
-
-  function applyViewMode(mode) {
-    currentView = mode;
-    localStorage.setItem(VIEW_KEY, mode);
-    const grids = document.querySelectorAll('.video-grid');
-    grids.forEach(grid => {
-      grid.classList.remove('view-list', 'view-detail', 'view-none', 'blur-all');
-      if (mode === 'list') grid.classList.add('view-list');
-      if (mode === 'detail') grid.classList.add('view-detail');
-      if (mode === 'none') grid.classList.add('view-none');
-      if (isGlobalBlur()) grid.classList.add('blur-all');
-    });
-    document.querySelectorAll('.view-btn').forEach(b => { b.classList.toggle('active', b.dataset.view === mode); });
-  }
-
-  document.querySelectorAll('.view-btn').forEach(btn => {
-    btn.addEventListener('click', () => { applyViewMode(btn.dataset.view); renderByTab(); });
-  });
-
-  const blurToggle = document.getElementById('globalBlurToggle');
-  if (blurToggle) {
-    blurToggle.checked = isGlobalBlur();
-    blurToggle.addEventListener('change', e => {
-      setGlobalBlur(e.target.checked);
-      applyViewMode(currentView);
-    });
-  }
-  applyViewMode(currentView);
-
-  function renderSkeleton() {
-    const g = document.getElementById('videoGrid');
-    if (!g) return;
-    g.style.display = ''; 
-    const es = document.getElementById('emptyState');
-    if (es) es.style.display = 'none'; 
-    g.innerHTML = '';
-    for (let i = 0; i < 8; i++) g.innerHTML += `<div class="skeleton-card"><div class="thumb skeleton"></div><div class="line1 skeleton"></div><div class="line2 skeleton"></div></div>`;
-  }
-
-  const LIST_CACHE_KEY = 'vhhub_list_v1';
-
-  function loadVideos(bypassCache) {
-    const raw = sessionStorage.getItem(LIST_CACHE_KEY);
-    
-    // 1. Hiển thị ngay từ Cache (Instant Load)
-    if (!bypassCache && raw) {
+  // Storage can throw (private mode, quota); reads fall back, writes are best-effort by design.
+  const store = {
+    get(key, fallback) {
       try {
-        allVideos = JSON.parse(raw);
-        renderByTab();
-        // Cập nhật ngầm (Background Revalidation)
-        fetch('api.php?action=list')
-          .then(r => {
-            if (r.status === 304) return null; // Không đổi
-            return r.json();
-          })
-          .then(data => {
-            if (data && !data.error) {
-              const fresh = JSON.stringify(data);
-              if (fresh !== raw) {
-                allVideos = data;
-                sessionStorage.setItem(LIST_CACHE_KEY, fresh);
-                renderByTab();
-                generateMissingThumbnails();
-              }
-            }
-          })
-          .catch(() => {});
-        return;
-      } catch (e) { sessionStorage.removeItem(LIST_CACHE_KEY); }
-    }
+        const raw = localStorage.getItem(key);
+        return raw === null ? fallback : JSON.parse(raw);
+      } catch (error) {
+        return fallback;
+      }
+    },
+    getRaw(key) {
+      try { return localStorage.getItem(key); } catch (error) { return null; }
+    },
+    set(key, value) {
+      try { localStorage.setItem(key, typeof value === 'string' ? value : JSON.stringify(value)); } catch (error) { reportStorageFailure(error); }
+    },
+    remove(key) {
+      try { localStorage.removeItem(key); } catch (error) { reportStorageFailure(error); }
+    },
+  };
 
-    // 2. Nếu không có cache hoặc ép tải lại (bypassCache)
-    if (bypassCache) sessionStorage.removeItem(LIST_CACHE_KEY);
-    
-    TopBar.show();
-    fetch('api.php?action=list')
-      .then(r => r.json())
-      .then(data => {
-        TopBar.done();
-        if (data.error) { showToast(data.error, 'error'); return; }
-        allVideos = data;
-        sessionStorage.setItem(LIST_CACHE_KEY, JSON.stringify(data));
-        renderByTab(); 
-        generateMissingThumbnails();
-      })
-      .catch(() => {
-        TopBar.done();
-        showToast('Lỗi tải danh sách', 'error');
-      });
+  let storageWarned = false;
+  function reportStorageFailure(error) {
+    if (storageWarned) return;
+    storageWarned = true;
+    toast('Trình duyệt không cho lưu dữ liệu cục bộ, yêu thích và tiến độ xem sẽ không được nhớ.', 'error');
+    console.warn('[vhhub] localStorage write failed', error);
   }
-  window.loadVideos = loadVideos;
-  loadVideos();
 
-  document.querySelectorAll('.tab').forEach(t => {
-    t.addEventListener('click', () => {
-      document.querySelectorAll('.tab').forEach(x => x.classList.remove('active'));
-      t.classList.add('active'); currentTab = t.dataset.tab;
-      const si = document.getElementById('searchInput');
-      if (si) si.value = '';
-      renderByTab();
+  // ── API ────────────────────────────────────────────────────
+  class ApiError extends Error {
+    constructor(status, code, message, details = {}) {
+      super(message);
+      this.status = status;
+      this.code = code;
+      this.details = details;
+    }
+  }
+
+  function apiUrl(action, query = {}) {
+    const params = new URLSearchParams({ action, ...query });
+    return `${API_URL}?${params.toString()}`;
+  }
+
+  async function parseApiResponse(response) {
+    const isJson = (response.headers.get('Content-Type') || '').includes('application/json');
+    const payload = isJson ? await response.json() : null;
+    if (response.ok) return payload;
+    const code = payload?.error || `http_${response.status}`;
+    const message = payload?.message || describeHttpStatus(response.status);
+    throw new ApiError(response.status, code, message, payload || {});
+  }
+
+  function describeHttpStatus(status) {
+    if (status === 401) return 'Phiên đăng nhập đã hết hạn. Tải lại trang để đăng nhập.';
+    if (status === 413) return 'File hoặc gói dữ liệu quá lớn so với giới hạn của server.';
+    if (status === 502 || status === 504 || status === 524) return 'Server trên điện thoại không phản hồi kịp. Thử lại sau ít phút.';
+    return `Server trả lỗi ${status}.`;
+  }
+
+  async function apiGet(action, query = {}, { signal } = {}) {
+    const response = await fetch(apiUrl(action, query), { signal, credentials: 'same-origin' });
+    return parseApiResponse(response);
+  }
+
+  async function apiPost(action, body, { query = {}, signal } = {}) {
+    const response = await fetch(apiUrl(action, query), {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal,
     });
-  });
-  const tabFav = document.getElementById('tabFavBtn');
-  if (tabFav) tabFav.addEventListener('click', () => { const b = document.querySelector('[data-tab="favorites"]'); if (b) b.click(); });
-  const tabHist = document.getElementById('tabHistoryBtn');
-  if (tabHist) tabHist.addEventListener('click', () => { const b = document.querySelector('[data-tab="history"]'); if (b) b.click(); });
-
-  const searchInput = document.getElementById('searchInput');
-  if (searchInput) {
-    searchInput.addEventListener('input', debounce(e => {
-      const term = e.target.value.toLowerCase();
-      let filtered = getFilteredVideos(currentTab).filter(v => (v.title_custom || v.name).toLowerCase().includes(term) || v.name.toLowerCase().includes(term));
-      renderGrid(filtered, 'videoGrid');
-    }, 250));
+    return parseApiResponse(response);
   }
 
-  const sortSelect = document.getElementById('sortSelect');
-  if (sortSelect) sortSelect.addEventListener('change', () => renderByTab());
-
-  function getFilteredVideos(tab) {
-    let filtered = [];
-    if (tab === 'all') filtered = [...allVideos];
-    else if (tab === 'favorites') { const favs = getFavs(); filtered = allVideos.filter(v => favs.includes(v.name)); }
-    else if (tab === 'history') { const hist = getHistory().map(h => h.name); hist.forEach(n => { const v = allVideos.find(x => x.name === n); if (v) filtered.push(v); }); }
-    else if (tab === 'suggest') {
-      const hist = getHistory().slice(0, 5);
-      const favs = getFavs();
-      filtered = allVideos.map(v => {
-        const p = getProgress(v.path);
-        const pct = (p && p.duration > 0) ? (p.currentTime / p.duration) * 100 : 0;
-        let score = pct > 90 ? -8 : 0;                      // hạ điểm đã xem xong
-        if (favs.includes(v.name)) score += 1;               // ưu tiên nhẹ yêu thích
-        hist.forEach((h, i) => {
-          score += nameSimilarity(v.name, h.name) * (3 - i * 0.5); // giảm dần theo lịch sử
-        });
-        score += Math.random() * 0.5;                        // nhiễu nhỏ để đa dạng
-        return { v, score };
-      })
-      .sort((a, b) => b.score - a.score)
-      .map(x => x.v)
-      .slice(0, 8);
-    }
-    if (tab === 'all' || tab === 'favorites') {
-      const sv = document.getElementById('sortSelect')?.value || 'newest';
-      filtered.sort((a, b) => {
-        if (sv === 'newest') return b.mtime - a.mtime;
-        if (sv === 'oldest') return a.mtime - b.mtime;
-        if (sv === 'largest') return b.size - a.size;
-        if (sv === 'smallest') return a.size - b.size;
-        const na = (a.title_custom || a.name).toLowerCase(), nb = (b.title_custom || b.name).toLowerCase();
-        return sv === 'az' ? na.localeCompare(nb) : nb.localeCompare(na);
-      });
-    }
-    return filtered;
+  // ── Toasts ─────────────────────────────────────────────────
+  function toast(message, kind = 'info', durationMs = 3500) {
+    const container = $('#toasts');
+    if (!container) return;
+    const element = document.createElement('div');
+    element.className = `toast${kind === 'error' ? ' toast--error' : ''}`;
+    element.textContent = message;
+    container.appendChild(element);
+    setTimeout(() => {
+      element.classList.add('is-leaving');
+      element.addEventListener('transitionend', () => element.remove(), { once: true });
+      setTimeout(() => element.remove(), 400);
+    }, kind === 'error' ? Math.max(durationMs, 6000) : durationMs);
   }
 
-  function renderByTab() {
-    renderGrid(getFilteredVideos(currentTab), 'videoGrid');
-    const cwSec = document.getElementById('continueWatchingSection');
-    const si = document.getElementById('searchInput');
-    if (currentTab === 'all' && (!si || !si.value)) {
-      let cw = allVideos.filter(v => { const p = getProgress(v.path); if (p && p.duration > 0) { const pct = (p.currentTime / p.duration) * 100; return pct >= 10 && pct <= 90; } return false; });
-      const hist = getHistory();
-      cw.sort((a, b) => { const ha = hist.find(h => h.name === a.name), hb = hist.find(h => h.name === b.name); return (hb?.time || 0) - (ha?.time || 0); });
-      cw = cw.slice(0, 4);
-      if (cw.length > 0) {
-        if (cwSec) cwSec.style.display = 'block';
-        renderGrid(cw, 'continueWatchingGrid', true);
-      } else if (cwSec) cwSec.style.display = 'none';
-    } else if (cwSec) cwSec.style.display = 'none';
+  // ── Dialogs (native <dialog>: focus trap + Esc for free) ──
+  function openDialog(dialog) {
+    return new Promise((resolve) => {
+      dialog.returnValue = '';
+      dialog.addEventListener('close', () => resolve(dialog.returnValue || 'cancel'), { once: true });
+      dialog.showModal();
+    });
   }
 
-  function renderGrid(videos, targetId, isCompact = false) {
-    const grid = document.getElementById(targetId);
-    const empty = document.getElementById('emptyState');
-    if (!grid) return;
-    grid.innerHTML = '';
+  async function confirmAction({ title, message, okLabel }) {
+    const dialog = $('#confirmDialog');
+    $('#confirmTitle', dialog).textContent = title;
+    $('#confirmMessage', dialog).textContent = message;
+    $('#confirmOk', dialog).textContent = okLabel;
+    return (await openDialog(dialog)) === 'ok';
+  }
 
-    // Apply fundamental classes
-    grid.className = 'video-grid';
-    if (isGlobalBlur()) grid.classList.add('blur-all');
+  async function askConflict(fileName) {
+    const dialog = $('#conflictDialog');
+    $('#conflictName', dialog).textContent = fileName;
+    const choice = await openDialog(dialog);
+    return ['overwrite', 'keepboth'].includes(choice) ? choice : 'skip';
+  }
 
-    if (targetId === 'videoGrid') {
-      if (currentView === 'list') grid.classList.add('view-list');
-      if (currentView === 'detail') grid.classList.add('view-detail');
-      if (currentView === 'none') grid.classList.add('view-none');
-      if (isSelectingMode) grid.classList.add('selecting-mode');
+  async function askRename(currentTitle) {
+    const dialog = $('#renameDialog');
+    const input = $('#renameInput', dialog);
+    input.value = currentTitle;
+    const pending = openDialog(dialog);
+    input.select();
+    const choice = await pending;
+    return choice === 'save' ? input.value.trim() : null;
+  }
+
+  // ── Personal library state (per browser) ───────────────────
+  const favorites = {
+    list: () => store.get(KEYS.favorites, []),
+    has: (name) => favorites.list().includes(name),
+    toggle(name) {
+      const current = favorites.list();
+      const isAdding = !current.includes(name);
+      store.set(KEYS.favorites, isAdding ? [...current, name] : current.filter((item) => item !== name));
+      return isAdding;
+    },
+    remove(names) {
+      const removal = new Set(names);
+      store.set(KEYS.favorites, favorites.list().filter((item) => !removal.has(item)));
+    },
+  };
+
+  const watchHistory = {
+    list: () => store.get(KEYS.history, []),
+    add(entry) {
+      const rest = watchHistory.list().filter((item) => item.name !== entry.name);
+      store.set(KEYS.history, [{ ...entry, time: Date.now() }, ...rest].slice(0, HISTORY_LIMIT));
+    },
+  };
+
+  // Format "currentTime|duration" is kept from v1 so existing progress survives the upgrade.
+  const progress = {
+    get(path) {
+      const raw = store.getRaw(KEYS.progressPrefix + path);
+      if (!raw) return null;
+      const [current, duration] = raw.split('|').map(Number);
+      return Number.isFinite(current) ? { current, duration: Number.isFinite(duration) ? duration : 0 } : null;
+    },
+    percent(path) {
+      const entry = progress.get(path);
+      return entry && entry.duration > 0 ? (entry.current / entry.duration) * 100 : 0;
+    },
+    save: (path, current, duration) => store.set(KEYS.progressPrefix + path, `${current}|${duration}`),
+    clear: (path) => store.remove(KEYS.progressPrefix + path),
+  };
+
+  function nameSimilarity(nameA, nameB) {
+    const tokenize = (value) => value.toLowerCase().replace(/\.[^.]+$/, '').split(/[\s\-_.,()[\]]+/).filter((token) => token.length > 1);
+    const tokensA = tokenize(nameA);
+    const tokensB = new Set(tokenize(nameB));
+    if (!tokensA.length || !tokensB.size) return 0;
+    return tokensA.filter((token) => tokensB.has(token)).length / Math.max(tokensA.length, tokensB.size);
+  }
+
+  const displayTitle = (video) => video.title_custom || video.name;
+  const playerHref = (video) => `player.php?path=${encodeURIComponent(video.path)}`;
+  const thumbnailUrl = (name) => `${API_URL}?action=thumbnail&file=${encodeURIComponent(name)}`;
+
+  function readListCache() {
+    try {
+      const raw = sessionStorage.getItem(KEYS.listCache);
+      return raw ? JSON.parse(raw) : null;
+    } catch (error) {
+      return null;
     }
+  }
 
-    if (videos.length === 0 && targetId === 'videoGrid') {
-      grid.style.display = 'none';
-      if (empty) empty.style.display = 'block';
+  function writeListCache(videos) {
+    try { sessionStorage.setItem(KEYS.listCache, JSON.stringify(videos)); } catch (error) { console.warn('[vhhub] list cache skipped', error); }
+  }
+
+  async function copyToClipboard(text) {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text);
       return;
     }
-    if (targetId === 'videoGrid') {
-      grid.style.display = '';
-      if (empty) empty.style.display = 'none';
+    const field = document.createElement('textarea');
+    field.value = text;
+    field.setAttribute('readonly', '');
+    field.style.position = 'fixed';
+    field.style.opacity = '0';
+    document.body.appendChild(field);
+    field.select();
+    const copied = document.execCommand('copy');
+    field.remove();
+    if (!copied) throw new Error('copy_failed');
+  }
+
+  async function copyShareLink(path) {
+    try {
+      const { link } = await apiGet('get_share_link', { path });
+      await copyToClipboard(link);
+      toast('Đã copy link xem công khai. Ai có link đều xem được video này, không cần mật khẩu.');
+    } catch (error) {
+      toast(error instanceof ApiError ? error.message : 'Không copy được link. Trình duyệt chặn clipboard.', 'error');
+    }
+  }
+
+  async function saveTitle(fileName, title) {
+    const result = await apiPost('update_title', { file: fileName, title });
+    return result.title ?? null;
+  }
+
+  // ═══════════════════════════════════════════════════════════
+  // LIBRARY PAGE
+  // ═══════════════════════════════════════════════════════════
+  function initLibraryPage() {
+    const grid = $('#videoGrid');
+    const gridNotice = $('#gridNotice');
+    const continueShelf = $('#continueShelf');
+    const continueGrid = $('#continueGrid');
+    const searchInput = $('#searchInput');
+    const sortSelect = $('#sortSelect');
+    const blurToggle = $('#blurToggle');
+    const selectionBar = $('#selectionBar');
+    const selectionCount = $('#selectionCount');
+    const deleteSelectedBtn = $('#deleteSelected');
+    const statusLine = $('#libraryStatus');
+
+    const legacyView = { none: 'text', detail: 'list' };
+    const savedView = store.getRaw(KEYS.view);
+    const state = {
+      videos: [],
+      loaded: false,
+      loadError: null,
+      tab: 'all',
+      view: ['grid', 'list', 'text'].includes(savedView) ? savedView : (legacyView[savedView] || 'grid'),
+      query: '',
+      selecting: false,
+      selected: new Set(),
+      visible: [],
+    };
+
+    function filteredVideos() {
+      const query = state.query.trim().toLowerCase();
+      const byTab = videosForTab(state.tab);
+      const matching = query
+        ? byTab.filter((video) => displayTitle(video).toLowerCase().includes(query) || video.name.toLowerCase().includes(query))
+        : byTab;
+      return ['all', 'favorites'].includes(state.tab) ? sortVideos(matching, sortSelect.value) : matching;
     }
 
-    const favs = getFavs();
-    const fragment = document.createDocumentFragment();
-    videos.forEach((v, idx) => {
-      const isFav = favs.includes(v.name);
-      const isSelected = selectedFiles.has(v.name);
-      const card = document.createElement('div');
-      card.className = 'video-card' + (isSelected ? ' selected' : '');
-      card.dataset.name = v.name;
-      const staggerMs = videos.length > 24 ? 0 : Math.min(idx * 0.04, 0.4);
-      if (staggerMs > 0) { card.style.animation = `toastIn .3s ease forwards ${staggerMs}s`; card.style.opacity = '0'; } else { card.style.opacity = '1'; }
-
-      const displayName = v.title_custom || v.name;
-      const thumbSrc = v.thumbnail_exists ? `api.php?action=thumbnail&file=${encodeURIComponent(v.name)}` : '';
-      const prog = getProgress(v.path);
-      let pct = 0, isWatched = false;
-      if (prog && prog.duration > 0) { pct = (prog.currentTime / prog.duration) * 100; if (pct > 90) isWatched = true; }
-
-      const detailExtra = (currentView === 'detail' || currentView === 'none')
-        ? `<div class="detail-extra"><span>${v.ext.toUpperCase()}</span><span>${formatBytes(v.size)}</span><span>${new Date(v.mtime * 1000).toLocaleDateString('vi-VN')}</span></div>`
-        : '';
-
-      card.innerHTML = `
-        <div class="thumbnail-wrapper${thumbSrc ? ' thumb-loading' : ''}">
-          ${thumbSrc ? `<img data-src="${thumbSrc}" alt="" loading="lazy">` : `<div style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:#444;font-size:12px;">No thumb</div>`}
-          ${isWatched ? `<div class="watched-badge"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><polyline points="20 6 9 17 4 12"/></svg></div>` : ''}
-          <div class="duration-badge mono-font">${v.ext.toUpperCase()}</div>
-          <button class="share-btn" data-name="${v.name}" data-path="${v.path}" title="Chia sẻ công khai">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><polyline points="16 6 12 2 8 6"/><line x1="12" y1="2" x2="12" y2="15"/></svg>
-          </button>
-          <button class="fav-btn${isFav ? ' active' : ''}" data-name="${v.name}" title="${isFav ? 'Bỏ yêu thích' : 'Yêu thích'}">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="${isFav ? 'currentColor' : 'none'}" stroke="currentColor" stroke-width="2"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>
-          </button>
-          <button class="delete-hover-btn" data-name="${v.name}" title="Xóa video">
-            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>
-          </button>
-          <div class="select-checkbox">
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="white" stroke-width="3"><polyline points="20 6 9 17 4 12"/></svg>
-          </div>
-        </div>
-        ${pct > 0 ? `<div class="progress-bar-container"><div class="progress-bar" style="width:${pct}%"></div></div>` : ''}
-        <div class="card-info">
-          <div class="video-title" data-name="${v.name}">
-            <span style="flex:1;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;" title="${escHtml(displayName)}">${escHtml(displayName)}</span>
-            <button class="edit-title-btn-small" style="background:none;border:none;cursor:pointer;color:var(--text-gray);flex-shrink:0;" title="Sửa tên">
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
-            </button>
-          </div>
-          <div class="video-meta">${formatBytes(v.size)} · ${new Date(v.mtime * 1000).toLocaleDateString('vi-VN')}</div>
-          ${detailExtra}
-        </div>
-      `;
-
-      fragment.appendChild(card);
-
-      const openVideo = () => {
-        if (isSelectingMode) { toggleSelectCard(card, v.name); return; }
-        window.location.href = `player.php?path=${encodeURIComponent(v.path)}`;
-      };
-
-      const thumbWrapper = card.querySelector('.thumbnail-wrapper');
-      if (thumbWrapper) thumbWrapper.onclick = e => {
-        if (e.target.closest('.fav-btn') || e.target.closest('.delete-hover-btn') || e.target.closest('.select-checkbox')) return;
-        openVideo();
-      };
-      const cardInfo = card.querySelector('.card-info');
-      if (cardInfo) cardInfo.onclick = e => {
-        if (e.target.closest('.edit-title-btn-small')) return;
-        openVideo();
-      };
-
-      const selCb = card.querySelector('.select-checkbox');
-      if (selCb) selCb.onclick = e => { e.stopPropagation(); toggleSelectCard(card, v.name); };
-      const favB = card.querySelector('.fav-btn');
-      if (favB) favB.onclick = e => { e.stopPropagation(); const added = toggleFav(v.name); e.currentTarget.classList.toggle('active', added); const s = e.currentTarget.querySelector('svg'); if (s) s.setAttribute('fill', added ? 'currentColor' : 'none'); if (currentTab === 'favorites') renderByTab(); };
-      const delB = card.querySelector('.delete-hover-btn');
-      if (delB) delB.onclick = e => { e.stopPropagation(); confirmDeleteSingle(v.name); };
-      const shareB = card.querySelector('.share-btn');
-      if (shareB) shareB.onclick = e => { e.stopPropagation(); handleShareLink(v.path); };
-
-      const titleEl = card.querySelector('.video-title');
-      const editBtn = titleEl?.querySelector('.edit-title-btn-small');
-      if (editBtn) editBtn.onclick = e => {
-        e.stopPropagation();
-        
-        // Tách tên và đuôi để chỉ cho sửa phần tên
-        const lastDot = displayName.lastIndexOf('.');
-        const baseName = lastDot !== -1 ? displayName.substring(0, lastDot) : displayName;
-        const extension = lastDot !== -1 ? displayName.substring(lastDot) : '';
-
-        const input = document.createElement('input');
-        input.className = 'title-edit-input'; 
-        input.value = baseName;
-        
-        if (titleEl) titleEl.replaceWith(input); 
-        input.focus();
-
-        const save = () => {
-          let nv = input.value.trim();
-          if (nv && nv !== baseName) {
-            const finalTitle = nv + extension;
-            fetch('api.php?action=update_title', { method: 'POST', body: JSON.stringify({ file: v.name, title: finalTitle }), headers: { 'Content-Type': 'application/json' } })
-              .then(r => r.json()).then(res => { if (res.success) { showToast('Đã lưu tên'); v.title_custom = finalTitle; renderByTab(); } });
-          } else renderByTab();
-        };
-        input.onblur = save;
-        input.onkeydown = ek => { if (ek.key === 'Enter') save(); if (ek.key === 'Escape') renderByTab(); };
-      };
-    });
-
-    grid.appendChild(fragment);
-    observeThumbsInGrid(targetId);
-  }
-
-  function confirmDeleteSingle(name) {
-    const dlg = document.getElementById('confirmDeleteDialog');
-    const msg = document.getElementById('confirmDeleteMsg');
-    if (!dlg || !msg) return;
-    msg.textContent = `Xóa "${name}"? Hành động này không thể hoàn tác.`;
-    dlg.style.display = 'flex';
-    const ok = document.getElementById('confirmDeleteOk');
-    const cancel = document.getElementById('confirmDeleteCancel');
-    if (ok) ok.onclick = () => {
-      dlg.style.display = 'none'; ok.onclick = null; if (cancel) cancel.onclick = null;
-      fetch('api.php?action=delete', { method: 'POST', body: JSON.stringify({ file: name }), headers: { 'Content-Type': 'application/json' } })
-        .then(r => r.json()).then(res => { if (res.success) { showToast('Đã xóa video', 'success'); loadVideos(true); } else showToast('Xóa thất bại', 'error'); });
-    };
-    if (cancel) cancel.onclick = () => { dlg.style.display = 'none'; if (ok) ok.onclick = null; cancel.onclick = null; };
-  }
-
-  function toggleSelectCard(card, name) {
-    if (selectedFiles.has(name)) { selectedFiles.delete(name); card.classList.remove('selected'); }
-    else { selectedFiles.add(name); card.classList.add('selected'); }
-    updateSelectionUI();
-  }
-
-  function updateSelectionUI() {
-    const sc = document.getElementById('selectionCount');
-    if (sc) sc.textContent = `Đã chọn: ${selectedFiles.size} video`;
-  }
-
-  function enterSelectMode() {
-    isSelectingMode = true; selectedFiles.clear();
-    const tb = document.getElementById('selectionToolbar');
-    if (tb) tb.style.display = 'flex';
-    const g = document.getElementById('videoGrid');
-    if (g) g.classList.add('selecting-mode');
-    updateSelectionUI();
-  }
-
-  function exitSelectMode() {
-    isSelectingMode = false; selectedFiles.clear();
-    const tb = document.getElementById('selectionToolbar');
-    if (tb) tb.style.display = 'none';
-    const g = document.getElementById('videoGrid');
-    if (g) g.classList.remove('selecting-mode');
-    renderByTab();
-  }
-
-  const selAll = document.getElementById('selectAllBtn');
-  if (selAll) selAll.onclick = () => { getFilteredVideos(currentTab).forEach(v => selectedFiles.add(v.name)); document.querySelectorAll('.video-card').forEach(c => c.classList.add('selected')); updateSelectionUI(); };
-  const deselAll = document.getElementById('deselectAllBtn');
-  if (deselAll) deselAll.onclick = () => { selectedFiles.clear(); document.querySelectorAll('.video-card').forEach(c => c.classList.remove('selected')); updateSelectionUI(); };
-  const cancelSel = document.getElementById('cancelSelectBtn');
-  if (cancelSel) cancelSel.onclick = exitSelectMode;
-
-  const delSel = document.getElementById('deleteSelectedBtn');
-  if (delSel) delSel.onclick = () => {
-    if (!selectedFiles.size) { showToast('Chưa chọn video nào', 'error'); return; }
-    const dlg = document.getElementById('confirmDeleteDialog');
-    const msg = document.getElementById('confirmDeleteMsg');
-    if (!dlg || !msg) return;
-    msg.textContent = `Xóa ${selectedFiles.size} video đã chọn? Hành động này không thể hoàn tác.`;
-    dlg.style.display = 'flex';
-    const ok = document.getElementById('confirmDeleteOk');
-    const cancel = document.getElementById('confirmDeleteCancel');
-    if (ok) ok.onclick = () => {
-      dlg.style.display = 'none'; ok.onclick = null; if (cancel) cancel.onclick = null;
-      fetch('api.php?action=delete_many', { method: 'POST', body: JSON.stringify({ files: [...selectedFiles] }), headers: { 'Content-Type': 'application/json' } })
-        .then(r => r.json()).then(res => { showToast(`Đã xóa ${res.deleted} video`, 'success'); exitSelectMode(); loadVideos(true); });
-    };
-    if (cancel) cancel.onclick = () => { dlg.style.display = 'none'; if (ok) ok.onclick = null; cancel.onclick = null; };
-  };
-
-  const delMany = document.getElementById('deleteManyBtn');
-  if (delMany) delMany.onclick = () => { const d = document.getElementById('deleteManyDialog'); if (d) d.style.display = 'flex'; };
-  const dmSel = document.getElementById('dmSelecting');
-  if (dmSel) dmSel.onclick = () => { const d = document.getElementById('deleteManyDialog'); if (d) d.style.display = 'none'; enterSelectMode(); };
-  const dmAll = document.getElementById('dmDeleteAll');
-  if (dmAll) dmAll.onclick = () => {
-    const d = document.getElementById('deleteManyDialog'); if (d) d.style.display = 'none';
-    const dlg = document.getElementById('confirmDeleteDialog');
-    const msg = document.getElementById('confirmDeleteMsg');
-    if (!dlg || !msg) return;
-    msg.textContent = `Xóa TẤT CẢ ${allVideos.length} video? Hành động này KHÔNG THỂ hoàn tác!`;
-    dlg.style.display = 'flex';
-    const ok = document.getElementById('confirmDeleteOk');
-    const cancel = document.getElementById('confirmDeleteCancel');
-    if (ok) ok.onclick = () => {
-      dlg.style.display = 'none'; ok.onclick = null; if (cancel) cancel.onclick = null;
-      const allNames = allVideos.map(v => v.name);
-      fetch('api.php?action=delete_many', { method: 'POST', body: JSON.stringify({ files: allNames }), headers: { 'Content-Type': 'application/json' } })
-        .then(r => r.json()).then(res => { showToast(`Đã xóa ${res.deleted} video`, 'success'); loadVideos(true); });
-    };
-    if (cancel) cancel.onclick = () => { dlg.style.display = 'none'; if (ok) ok.onclick = null; cancel.onclick = null; };
-  };
-  const dmCancel = document.getElementById('dmCancel');
-  if (dmCancel) dmCancel.onclick = () => { const d = document.getElementById('deleteManyDialog'); if (d) d.style.display = 'none'; };
-
-  function generateMissingThumbnails() {
-    const missing = allVideos.filter(v => !v.thumbnail_exists && !v._thumbQueued);
-    if (!missing.length) return;
-    const batch = missing.slice(0, 5);
-    batch.forEach(v => { v._thumbQueued = true; });
-    let done = 0;
-    const onDone = () => { if (++done === batch.length) setTimeout(generateMissingThumbnails, 1500); };
-    batch.forEach((v, idx) => {
-      setTimeout(() => {
-        const video = document.createElement('video');
-        video.crossOrigin = 'anonymous'; video.muted = true; video.playsInline = true; video.preload = 'auto';
-        video.style.cssText = 'position:fixed;opacity:0;pointer-events:none;top:-9999px;width:160px;height:90px;';
-        document.body.appendChild(video);
-        let captured = false;
-        let cleanedUp = false;
-        const tid = setTimeout(() => { if (!captured) cleanup(); }, 18000);
-        const cleanup = () => {
-          if (cleanedUp) return;
-          cleanedUp = true;
-          clearTimeout(tid);
-          try { video.pause(); video.src = ''; video.parentNode?.removeChild(video); } catch (e) { }
-          onDone();
-        };
-        const captureFrame = () => {
-          if (captured || video.videoWidth === 0) return;
-          try {
-            const canvas = document.createElement('canvas');
-            const maxDim = 640; let w = video.videoWidth, h = video.videoHeight;
-            if (w > h) { if (w > maxDim) { h = h * (maxDim / w); w = maxDim; } } else { if (h > maxDim) { w = w * (maxDim / h); h = maxDim; } }
-            canvas.width = w; canvas.height = h;
-            const ctx = canvas.getContext('2d'); ctx.drawImage(video, 0, 0, w, h);
-            const px = ctx.getImageData(w / 2, h / 2, 1, 1).data;
-            if (px[0] === 0 && px[1] === 0 && px[2] === 0 && px[3] === 255 && video.currentTime < 10) { video.currentTime = Math.min(video.duration * 0.3, 15); return; }
-            captured = true;
-            const fd = new FormData(); fd.append('file', v.name); fd.append('image', canvas.toDataURL('image/jpeg', 0.85));
-            fetch('api.php?action=upload_thumbnail', { method: 'POST', body: fd }).then(r => r.json()).then(res => {
-              if (res.success) {
-                v.thumbnail_exists = true;
-                const baseSrc = `api.php?action=thumbnail&file=${encodeURIComponent(v.name)}`;
-                thumbCache.set(baseSrc, true);
-                const wrapper = document.querySelector(`.video-card[data-name="${CSS.escape(v.name)}"] .thumbnail-wrapper`);
-                if (wrapper) {
-                  let img = wrapper.querySelector('img');
-                  if (!img) { img = document.createElement('img'); img.alt = ''; wrapper.insertBefore(img, wrapper.firstChild); }
-                  img.src = baseSrc + '&t=' + Date.now();
-                  img.removeAttribute('data-src');
-                  wrapper.classList.remove('thumb-loading');
-                  const noThumbDiv = wrapper.querySelector('div');
-                  if (noThumbDiv) noThumbDiv.remove();
-                }
-              }
-              cleanup();
-            }).catch(cleanup);
-          } catch (e) { cleanup(); }
-        };
-        video.onloadedmetadata = () => { const t = Math.min(video.duration * 0.1, 5); video.currentTime = t > 0 ? t : 1; };
-        video.onseeked = () => setTimeout(captureFrame, 250);
-        video.onerror = cleanup;
-        video.src = `api.php?action=stream&path=${encodeURIComponent(v.path)}`;
-        video.load();
-      }, idx * 600);
-    });
-  }
-}
-
-// ═══════════════════════════════════════════════════════════════
-// PLAYER PAGE LOGIC
-// ═══════════════════════════════════════════════════════════════
-if (document.getElementById('videoPlayer')) {
-  const video = document.getElementById('videoPlayer');
-  const playPauseBtn = document.getElementById('playPauseBtn');
-  const muteBtn = document.getElementById('muteBtn');
-  const volumeSlider = document.getElementById('volumeSlider');
-  const seekBarContainer = document.getElementById('seekBarContainer');
-  const seekBarFill = document.getElementById('seekBarFill');
-  const currentTimeDisplay = document.getElementById('currentTimeDisplay');
-  const durationDisplay = document.getElementById('durationDisplay');
-  const fullscreenBtn = document.getElementById('fullscreenBtn');
-  const playerWrapper = document.getElementById('playerWrapper');
-  const speedBtn = document.getElementById('speedBtn');
-  const pipBtn = document.getElementById('pipBtn');
-  const playerControls = document.getElementById('playerControls');
-  let isSeeking = false; let hideTimeout;
-
-  addToHistory(CURRENT_FILE, CURRENT_PATH, document.getElementById('titleText')?.textContent || CURRENT_FILE);
-
-  // preload="none" → tự fetch duration từ list API để hiển thị trước khi play
-  fetch('api.php?action=list').then(r => r.json()).then(data => {
-    const vid = data.find(v => v.name === CURRENT_FILE);
-    if (vid?.title_custom) {
-      const tt = document.getElementById('titleText'); if (tt) tt.textContent = vid.title_custom;
-      document.title = 'Playing: ' + vid.title_custom;
-      addToHistory(CURRENT_FILE, CURRENT_PATH, vid.title_custom);
+    function videosForTab(tab) {
+      if (tab === 'favorites') {
+        const favoriteNames = new Set(favorites.list());
+        return state.videos.filter((video) => favoriteNames.has(video.name));
+      }
+      if (tab === 'history') {
+        const byName = new Map(state.videos.map((video) => [video.name, video]));
+        return watchHistory.list().map((entry) => byName.get(entry.name)).filter(Boolean);
+      }
+      if (tab === 'suggest') return suggestedVideos();
+      return state.videos;
     }
-    const sidebar = document.getElementById('sidebarSuggests');
-    if (sidebar) {
-      const suggestions = data
-        .filter(v => v.name !== CURRENT_FILE)
-        .map(v => {
-          const p = getProgress(v.path);
-          const pct = (p && p.duration > 0) ? (p.currentTime / p.duration) * 100 : 0;
-          const score = nameSimilarity(CURRENT_FILE, v.name) * 4
-                        - (pct > 90 ? 2 : 0)
-                        + Math.random() * 0.3;
-          return { v, score };
+
+    function suggestedVideos() {
+      const recent = watchHistory.list().slice(0, 5);
+      const favoriteNames = new Set(favorites.list());
+      return state.videos
+        .map((video) => {
+          const watched = progress.percent(video.path);
+          let score = watched > 90 ? -8 : 0;
+          if (favoriteNames.has(video.name)) score += 1;
+          recent.forEach((entry, rank) => { score += nameSimilarity(video.name, entry.name) * (3 - rank * 0.5); });
+          return { video, score: score + Math.random() * 0.5 };
         })
         .sort((a, b) => b.score - a.score)
-        .slice(0, 12)
-        .map(x => x.v);
-      suggestions.forEach(v => {
-        const item = document.createElement('a');
-        item.className = 'sidebar-item'; item.href = `player.php?path=${encodeURIComponent(v.path)}`;
-        const thumbUrl = v.thumbnail_exists ? `api.php?action=thumbnail&file=${encodeURIComponent(v.name)}` : '';
-        item.innerHTML = `<div class="thumb">${thumbUrl ? `<img src="${thumbUrl}">` : `<div style="background:#111;width:100%;height:100%;"></div>`}</div><div class="info"><div class="title">${escHtml(v.title_custom || v.name)}</div><div class="meta">${formatBytes(v.size)} · ${v.ext.toUpperCase()}</div></div>`;
-        sidebar.appendChild(item);
-      });
+        .slice(0, SUGGEST_LIMIT)
+        .map((entry) => entry.video);
     }
-  });
 
-  const editBtn = document.getElementById('editTitleBtn');
-  if (editBtn) editBtn.addEventListener('click', () => {
-    const tt = document.getElementById('titleText');
-    if (!tt) return;
-    
-    const currentTitle = tt.textContent;
-    const lastDot = currentTitle.lastIndexOf('.');
-    const baseName = lastDot !== -1 ? currentTitle.substring(0, lastDot) : currentTitle;
-    const extension = lastDot !== -1 ? currentTitle.substring(lastDot) : '';
-
-    const nv = prompt('Sửa tên video (không cần nhập đuôi file):', baseName);
-    if (nv && nv.trim() !== baseName) {
-      const finalTitle = nv.trim() + extension;
-      fetch('api.php?action=update_title', { 
-        method: 'POST', 
-        body: JSON.stringify({ file: CURRENT_FILE, title: finalTitle }), 
-        headers: { 'Content-Type': 'application/json' } 
-      })
-      .then(r => r.json()).then(res => { 
-        if (res.success) { 
-          showToast('Đã lưu tên'); 
-          tt.textContent = finalTitle; 
-          document.title = 'Playing: ' + finalTitle;
-        } 
-      });
+    function sortVideos(videos, mode) {
+      const sorted = [...videos];
+      const byTitle = (a, b) => displayTitle(a).localeCompare(displayTitle(b), 'vi', { numeric: true });
+      const comparators = {
+        newest: (a, b) => b.mtime - a.mtime,
+        oldest: (a, b) => a.mtime - b.mtime,
+        largest: (a, b) => b.size - a.size,
+        smallest: (a, b) => a.size - b.size,
+        az: byTitle,
+        za: (a, b) => byTitle(b, a),
+      };
+      return sorted.sort(comparators[mode] || comparators.newest);
     }
-  });
 
-  const playerShareBtn = document.getElementById('playerShareBtn');
-  if (playerShareBtn) {
-    playerShareBtn.addEventListener('click', () => handleShareLink(CURRENT_PATH));
-  }
-
-  const favBtn = document.getElementById('playerFavBtn');
-  if (favBtn) {
-    if (getFavs().includes(CURRENT_FILE)) { favBtn.style.color = 'var(--accent)'; const s = favBtn.querySelector('svg'); if (s) s.setAttribute('fill', 'currentColor'); }
-    favBtn.addEventListener('click', () => {
-      const added = toggleFav(CURRENT_FILE);
-      favBtn.style.color = added ? 'var(--accent)' : 'white';
-      const s = favBtn.querySelector('svg'); if (s) s.setAttribute('fill', added ? 'currentColor' : 'none');
-    });
-  }
-
-  const playIcon = `<svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"/></svg>`;
-  const pauseIcon = `<svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16"/><rect x="14" y="4" width="4" height="16"/></svg>`;
-  function togglePlay() { if (video && video.paused) { video.play(); if (playPauseBtn) playPauseBtn.innerHTML = pauseIcon; } else if (video) { video.pause(); if (playPauseBtn) playPauseBtn.innerHTML = playIcon; } }
-  if (playPauseBtn) playPauseBtn.addEventListener('click', togglePlay);
-  // Desktop: click video để play/pause
-  // Mobile: tap video — nếu controls đang ẩn thì chỉ hiện controls, không toggle play
-  if (video) video.addEventListener('click', e => {
-    const isTouchDevice = window.matchMedia('(hover: none)').matches;
-    if (isTouchDevice) {
-      const controlsVisible = playerControls && playerControls.classList.contains('active');
-      if (!controlsVisible) { resetHide(); return; }
+    function continueWatching() {
+      const recency = new Map(watchHistory.list().map((entry) => [entry.name, entry.time]));
+      return state.videos
+        .filter((video) => {
+          const pct = progress.percent(video.path);
+          return pct >= CONTINUE_MIN_PCT && pct <= CONTINUE_MAX_PCT;
+        })
+        .sort((a, b) => (recency.get(b.name) || 0) - (recency.get(a.name) || 0))
+        .slice(0, CONTINUE_LIMIT);
     }
-    togglePlay();
-  });
 
-  if (video) {
-    video.addEventListener('waiting', () => { playerWrapper.classList.add('video-loading'); });
-    video.addEventListener('playing', () => { playerWrapper.classList.remove('video-loading'); });
-    video.addEventListener('seeked', () => { playerWrapper.classList.remove('video-loading'); });
+    function cardHtml(video) {
+      const title = displayTitle(video);
+      const href = playerHref(video);
+      const pct = progress.percent(video.path);
+      const isFavorite = favorites.has(video.name);
+      const isSelected = state.selected.has(video.name);
+      const thumb = video.thumbnail_exists
+        ? `<img src="${escapeHtml(thumbnailUrl(video.name))}" alt="" loading="lazy" decoding="async">`
+        : '<span class="placeholder">Chưa có ảnh</span>';
+      const watched = pct > 90 ? '<span class="card-watched">ĐÃ XEM</span>' : '';
+      const bar = pct > 0 && pct <= 90 ? `<span class="card-progress"><span style="transform:scaleX(${(pct / 100).toFixed(3)})"></span></span>` : '';
+      return `
+        <article class="card${isSelected ? ' is-selected' : ''}" data-name="${escapeHtml(video.name)}">
+          <button type="button" class="card-check" data-action="select" aria-pressed="${isSelected}" aria-label="Chọn ${escapeHtml(title)}">${CHECK_ICON}</button>
+          <a class="card-thumb${video.thumbnail_exists ? ' is-pending' : ''}" href="${escapeHtml(href)}" tabindex="-1" aria-hidden="true">
+            ${thumb}${watched}<span class="card-badge">${escapeHtml(video.ext.toUpperCase())}</span>${bar}
+          </a>
+          <div class="card-body">
+            <a class="card-title" href="${escapeHtml(href)}" title="${escapeHtml(title)}">${escapeHtml(title)}</a>
+            <span class="card-meta mono">${formatBytes(video.size)} · ${formatDate(video.mtime)}</span>
+            <div class="card-actions">
+              <button type="button" class="icon-btn" data-action="favorite" aria-pressed="${isFavorite}" aria-label="Yêu thích">${ICONS.heart}</button>
+              <button type="button" class="icon-btn" data-action="share" aria-label="Copy link chia sẻ">${ICONS.share}</button>
+              <button type="button" class="icon-btn" data-action="rename" aria-label="Đổi tên">${ICONS.pencil}</button>
+              <button type="button" class="icon-btn icon-btn--danger" data-action="delete" aria-label="Xóa">${ICONS.trash}</button>
+            </div>
+          </div>
+        </article>`;
+    }
 
-    video.addEventListener('timeupdate', () => { 
-        if (!isSeeking && video.duration) { 
-            const pct = (video.currentTime / video.duration) * 100; 
-            if (seekBarFill) seekBarFill.style.width = pct + '%'; 
-            if (currentTimeDisplay) currentTimeDisplay.textContent = formatTime(video.currentTime); 
-        } 
-    });
-    video.addEventListener('loadedmetadata', () => {
-      if (durationDisplay) durationDisplay.textContent = formatTime(video.duration);
-      const prog = getProgress(CURRENT_PATH);
-      if (prog && prog.currentTime > 0 && prog.currentTime < video.duration - 5) { video.currentTime = prog.currentTime; showToast(`Tiếp tục từ ${formatTime(video.currentTime)}`, 'info'); }
-    });
-    video.addEventListener('error', () => {
-      playerWrapper.classList.remove('video-loading');
-      const nativeMimes = ['video/mp4', 'video/webm'];
-      const isLikelyUnsupported = !nativeMimes.includes(CURRENT_MIME);
-      const msg = isLikelyUnsupported
-        ? `Format ${CURRENT_EXT.toUpperCase()} không được hỗ trợ trên trình duyệt này. Dùng Safari (iOS) hoặc Chrome/Firefox trên máy tính để xem.`
-        : 'Không thể tải video. Kiểm tra lại kết nối hoặc thử tải lại trang.';
-      showToast(msg, 'error', 8000);
-      if (playerWrapper) {
-        const overlay = document.createElement('div');
-        overlay.style.cssText = 'position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;background:#111;color:#fff;gap:12px;padding:20px;text-align:center;z-index:5;';
-        overlay.innerHTML = `<svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="#ef4444" stroke-width="1.5"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg><p style="font-size:14px;color:#ccc;max-width:280px;">${msg}</p>`;
-        playerWrapper.appendChild(overlay);
+    function renderSkeleton() {
+      const card = '<div class="skeleton-card" aria-hidden="true"><div class="skeleton skeleton-thumb"></div><div class="skeleton skeleton-line"></div><div class="skeleton skeleton-line"></div></div>';
+      grid.innerHTML = card.repeat(8);
+    }
+
+    function noticeHtml() {
+      if (state.loadError) {
+        return `<div class="notice notice--error"><h2>Không đọc được thư viện</h2><p>${escapeHtml(state.loadError)}</p><button type="button" class="btn" data-action="retry">Thử lại</button></div>`;
       }
-    });
-  }
-
-  if (seekBarContainer) {
-    seekBarContainer.addEventListener('mousedown', startSeek);
-    seekBarContainer.addEventListener('touchstart', startSeek, { passive: false });
-  }
-
-  function getClientX(e) {
-    return e.touches ? e.touches[0].clientX : e.clientX;
-  }
-
-  function startSeek(e) {
-    isSeeking = true;
-    updateSeekUI(e);
-    if (e.type === 'mousedown') {
-      document.addEventListener('mousemove', updateSeekUI);
-      document.addEventListener('mouseup', stopSeek);
-    } else {
-      document.addEventListener('touchmove', updateSeekUI, { passive: false });
-      document.addEventListener('touchend', stopSeek);
+      if (state.query) {
+        return `<div class="notice"><h2>Không có video nào khớp “${escapeHtml(state.query)}”</h2><p>Tìm theo cả tên hiển thị lẫn tên file gốc. Thử bỏ dấu hoặc gõ ít chữ hơn.</p><button type="button" class="btn" data-action="clear-search">Xóa tìm kiếm</button></div>`;
+      }
+      const copy = {
+        all: ['Thư viện đang trống', 'Bấm “Tải lên” để đưa video đầu tiên lên điện thoại. Video trong /storage/emulated/0/Videos cũng tự hiện ở đây.'],
+        favorites: ['Chưa ghim video nào', 'Bấm biểu tượng trái tim trên thẻ video để ghim vào đây. Danh sách này chỉ lưu trên trình duyệt này.'],
+        history: ['Chưa xem video nào trên trình duyệt này', 'Video bạn mở sẽ được ghi lại ở đây, tối đa 50 video gần nhất.'],
+        suggest: ['Chưa đủ dữ liệu để gợi ý', 'Xem vài video trước, gợi ý dựa trên tên các video bạn vừa xem.'],
+      }[state.tab];
+      return `<div class="notice"><h2>${copy[0]}</h2><p>${copy[1]}</p></div>`;
     }
-  }
 
-  function updateSeekUI(e) {
-    if (!seekBarContainer || !video.duration) return;
-    if (e.cancelable) e.preventDefault();
-    const r = seekBarContainer.getBoundingClientRect();
-    let p = (getClientX(e) - r.left) / r.width;
-    p = Math.max(0, Math.min(1, p));
-    if (seekBarFill) seekBarFill.style.width = (p * 100) + '%';
-    if (currentTimeDisplay) currentTimeDisplay.textContent = formatTime(p * video.duration);
-  }
-
-  function stopSeek(e) {
-    if (isSeeking && video.duration) {
-      const r = seekBarContainer.getBoundingClientRect();
-      let p = (getClientX(e.changedTouches ? e.changedTouches[0] : e) - r.left) / r.width;
-      p = Math.max(0, Math.min(1, p));
-      video.currentTime = p * video.duration;
+    function render() {
+      state.visible = filteredVideos();
+      grid.className = `video-grid${state.view !== 'grid' ? ` view-${state.view}` : ''}${state.selecting ? ' is-selecting' : ''}${blurToggle.checked ? ' blur-thumbs' : ''}`;
+      grid.innerHTML = state.visible.map(cardHtml).join('');
+      grid.setAttribute('aria-busy', 'false');
+      gridNotice.innerHTML = state.visible.length === 0 ? noticeHtml() : '';
+      renderContinueShelf();
+      renderTabCounts();
     }
-    isSeeking = false;
-    document.removeEventListener('mousemove', updateSeekUI);
-    document.removeEventListener('mouseup', stopSeek);
-    document.removeEventListener('touchmove', updateSeekUI);
-    document.removeEventListener('touchend', stopSeek);
-  }
 
-  if (volumeSlider) volumeSlider.addEventListener('input', e => { if (video) { video.volume = e.target.value; video.muted = video.volume === 0; updateMuteIcon(); } });
-  if (muteBtn) muteBtn.addEventListener('click', () => { if (video) { video.muted = !video.muted; if (!video.muted && video.volume === 0) video.volume = 1; if (volumeSlider) volumeSlider.value = video.muted ? 0 : video.volume; updateMuteIcon(); } });
-  function updateMuteIcon() {
-    if (!muteBtn || !video) return;
-    if (video.muted || video.volume === 0) muteBtn.innerHTML = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>`;
-    else muteBtn.innerHTML = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>`;
-  }
+    function renderContinueShelf() {
+      const items = state.tab === 'all' && !state.query && !state.selecting ? continueWatching() : [];
+      continueShelf.hidden = items.length === 0;
+      continueGrid.className = `video-grid video-grid--strip${blurToggle.checked ? ' blur-thumbs' : ''}`;
+      continueGrid.innerHTML = items.map(cardHtml).join('');
+    }
 
-  const speeds = [0.5, 1, 1.25, 1.5, 2]; let speedIdx = 1;
-  if (speedBtn) speedBtn.addEventListener('click', () => { speedIdx = (speedIdx + 1) % speeds.length; if (video) video.playbackRate = speeds[speedIdx]; speedBtn.textContent = speeds[speedIdx] + 'x'; });
-  if (pipBtn) pipBtn.addEventListener('click', async () => { try { if (document.pictureInPictureElement) await document.exitPictureInPicture(); else if (video) await video.requestPictureInPicture(); } catch (e) { showToast('PIP không được hỗ trợ', 'error'); } });
-  const fsEnterIcon = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg>`;
-  const fsExitIcon  = `<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 3v3a2 2 0 0 1-2 2H3m18 0h-3a2 2 0 0 1-2-2V3m0 18v-3a2 2 0 0 1 2-2h3M3 16h3a2 2 0 0 1 2 2v3"/></svg>`;
+    function renderTabCounts() {
+      const counts = {
+        all: state.videos.length,
+        favorites: videosForTab('favorites').length,
+        history: videosForTab('history').length,
+      };
+      Object.entries(counts).forEach(([tab, count]) => {
+        const element = $(`[data-count="${tab}"]`);
+        if (element) element.textContent = state.loaded ? String(count) : '';
+      });
+    }
 
-  function updateFsIcon() {
-    if (!fullscreenBtn) return;
-    const isFS = document.fullscreenElement || document.webkitFullscreenElement;
-    fullscreenBtn.innerHTML = isFS ? fsExitIcon : fsEnterIcon;
-  }
-
-  if (fullscreenBtn) fullscreenBtn.addEventListener('click', async () => {
-    const isFS = document.fullscreenElement || document.webkitFullscreenElement;
-    if (isFS) {
-      (document.exitFullscreen || document.webkitExitFullscreen).call(document);
-    } else {
+    async function loadVideos({ force = false } = {}) {
+      const cached = force ? null : readListCache();
+      if (cached) {
+        state.videos = cached;
+        state.loaded = true;
+        render();
+      } else if (!state.loaded) {
+        renderSkeleton();
+      }
       try {
-        if (playerWrapper.requestFullscreen) {
-          await playerWrapper.requestFullscreen();
-        } else if (playerWrapper.webkitRequestFullscreen) {
-          await playerWrapper.webkitRequestFullscreen();
-        } else if (video && video.webkitEnterFullscreen) {
-          // iOS Safari fallback — chỉ hỗ trợ fullscreen trên <video>
-          video.webkitEnterFullscreen();
-        }
-      } catch (_e) {
-        try { if (video && video.webkitEnterFullscreen) video.webkitEnterFullscreen(); } catch (_) {}
+        const videos = await apiGet('list');
+        state.videos = Array.isArray(videos) ? videos : [];
+        state.loaded = true;
+        state.loadError = null;
+        writeListCache(state.videos);
+        render();
+        thumbnailFiller.queue(state.videos);
+      } catch (error) {
+        handleLoadFailure(error, Boolean(cached));
       }
     }
-  });
 
-  ['fullscreenchange', 'webkitfullscreenchange'].forEach(ev =>
-    document.addEventListener(ev, updateFsIcon)
-  );
-  if (video) {
-    video.addEventListener('webkitbeginfullscreen', () => { if (fullscreenBtn) fullscreenBtn.innerHTML = fsExitIcon; });
-    video.addEventListener('webkitendfullscreen',   () => { if (fullscreenBtn) fullscreenBtn.innerHTML = fsEnterIcon; });
-  }
-
-  setInterval(() => { if (video && !video.paused && video.currentTime > 0) localStorage.setItem('video_progress_' + CURRENT_PATH, video.currentTime + '|' + video.duration); }, 4000);
-  if (video) video.addEventListener('ended', () => localStorage.removeItem('video_progress_' + CURRENT_PATH));
-
-  function resetHide() { if (playerControls) playerControls.classList.add('active'); clearTimeout(hideTimeout); hideTimeout = setTimeout(() => { if (video && !video.paused) { if (playerControls) playerControls.classList.remove('active'); } }, 2500); }
-  if (playerWrapper) {
-    playerWrapper.addEventListener('mousemove', resetHide);
-    playerWrapper.addEventListener('mouseleave', () => { if (video && !video.paused) { if (playerControls) playerControls.classList.remove('active'); } });
-    // Mobile: tap để toggle controls (không toggle play ngay)
-    playerWrapper.addEventListener('touchstart', () => {
-      const isActive = playerControls && playerControls.classList.contains('active');
-      if (isActive) {
-        clearTimeout(hideTimeout);
-        if (playerControls) playerControls.classList.remove('active');
-      } else {
-        resetHide();
+    function handleLoadFailure(error, hasCachedCopy) {
+      const message = error instanceof ApiError ? error.message : 'Mất kết nối tới điện thoại. Kiểm tra tunnel hoặc mạng rồi thử lại.';
+      if (hasCachedCopy) {
+        toast(`Đang hiện bản lưu tạm. ${message}`, 'error');
+        return;
       }
-    }, { passive: true });
+      state.loadError = message;
+      state.loaded = false;
+      render();
+    }
+
+    async function loadStats() {
+      try {
+        const stats = await apiGet('stats');
+        const freeClass = stats.freeBytes < LOW_DISK_BYTES ? ' class="is-low"' : '';
+        statusLine.innerHTML = `<strong>${stats.count.toLocaleString('vi-VN')}</strong> video · <strong>${formatBytes(stats.totalBytes)}</strong> · <span${freeClass}>ổ còn ${formatBytes(stats.freeBytes)} trống</span>`;
+      } catch (error) {
+        statusLine.textContent = state.videos.length ? `${state.videos.length} video` : '';
+      }
+    }
+
+    function refreshLibrary() {
+      loadVideos({ force: true });
+      loadStats();
+    }
+
+    // Card actions via one delegated listener (cards are re-rendered often).
+    async function handleCardAction(action, video, card) {
+      if (action === 'select') { toggleSelected(video.name, card); return; }
+      if (action === 'favorite') {
+        const added = favorites.toggle(video.name);
+        $('[data-action="favorite"]', card).setAttribute('aria-pressed', String(added));
+        if (state.tab === 'favorites') render(); else renderTabCounts();
+        return;
+      }
+      if (action === 'share') { await copyShareLink(video.path); return; }
+      if (action === 'rename') { await renameVideo(video); return; }
+      if (action === 'delete') await deleteVideos([video.name]);
+    }
+
+    async function renameVideo(video) {
+      const nextTitle = await askRename(displayTitle(video));
+      if (nextTitle === null || nextTitle === displayTitle(video)) return;
+      try {
+        video.title_custom = await saveTitle(video.name, nextTitle);
+        writeListCache(state.videos);
+        render();
+      } catch (error) {
+        toast(error instanceof ApiError ? error.message : 'Không lưu được tên mới.', 'error');
+      }
+    }
+
+    async function deleteVideos(names) {
+      const single = names.length === 1;
+      const label = single ? `“${displayTitle(state.videos.find((video) => video.name === names[0]) || { name: names[0] })}”` : `${names.length} video`;
+      const confirmed = await confirmAction({
+        title: single ? 'Xóa video này?' : `Xóa ${names.length} video?`,
+        message: `${label} sẽ bị xóa khỏi điện thoại cùng ảnh thu nhỏ. Không khôi phục được.`,
+        okLabel: single ? 'Xóa video' : `Xóa ${names.length} video`,
+      });
+      if (!confirmed) return;
+      try {
+        const result = single ? await apiPost('delete', { file: names[0] }) : await apiPost('delete_many', { files: names });
+        const removed = new Set(names.filter((name) => !(result.errors || []).includes(name)));
+        state.videos = state.videos.filter((video) => !removed.has(video.name));
+        favorites.remove([...removed]);
+        removed.forEach((name) => state.selected.delete(name));
+        writeListCache(state.videos);
+        if ((result.errors || []).length) toast(`${result.errors.length} video không xóa được (có thể nằm ngoài thư mục upload).`, 'error');
+        render();
+        updateSelectionBar();
+        loadStats();
+      } catch (error) {
+        toast(error instanceof ApiError ? error.message : 'Xóa thất bại, mất kết nối tới server.', 'error');
+      }
+    }
+
+    function toggleSelected(name, card) {
+      if (state.selected.has(name)) state.selected.delete(name); else state.selected.add(name);
+      const isSelected = state.selected.has(name);
+      card.classList.toggle('is-selected', isSelected);
+      $('[data-action="select"]', card).setAttribute('aria-pressed', String(isSelected));
+      updateSelectionBar();
+    }
+
+    function setSelecting(enabled) {
+      state.selecting = enabled;
+      state.selected.clear();
+      selectionBar.hidden = !enabled;
+      $('#selectMode').setAttribute('aria-pressed', String(enabled));
+      render();
+      updateSelectionBar();
+    }
+
+    function updateSelectionBar() {
+      selectionCount.textContent = `${state.selected.size} video đã chọn`;
+      deleteSelectedBtn.disabled = state.selected.size === 0;
+    }
+
+    function onGridClick(event) {
+      const actionTarget = event.target.closest('[data-action]');
+      if (actionTarget?.dataset.action === 'retry') { state.loadError = null; refreshLibrary(); return; }
+      if (actionTarget?.dataset.action === 'clear-search') { searchInput.value = ''; state.query = ''; render(); return; }
+      const card = event.target.closest('.card');
+      if (!card) return;
+      const video = state.videos.find((item) => item.name === card.dataset.name);
+      if (!video) return;
+      if (state.selecting) {
+        event.preventDefault();
+        toggleSelected(video.name, card);
+        return;
+      }
+      if (!actionTarget) return;
+      event.preventDefault();
+      handleCardAction(actionTarget.dataset.action, video, card);
+    }
+
+    // Images report load/error per element; capture phase lets one listener cover every card.
+    function onThumbSettled(event) {
+      if (event.target.tagName !== 'IMG') return;
+      const wrapper = event.target.closest('.card-thumb');
+      wrapper?.classList.remove('is-pending');
+      if (event.type === 'load') event.target.classList.add('is-loaded');
+      else event.target.replaceWith(Object.assign(document.createElement('span'), { className: 'placeholder', textContent: 'Lỗi ảnh' }));
+    }
+
+    function bindToolbar() {
+      $$('.tab').forEach((tab) => tab.addEventListener('click', () => {
+        state.tab = tab.dataset.tab;
+        $$('.tab').forEach((other) => other.setAttribute('aria-selected', String(other === tab)));
+        render();
+      }));
+      $$('[data-view]').forEach((button) => button.addEventListener('click', () => {
+        state.view = button.dataset.view;
+        store.set(KEYS.view, state.view);
+        $$('[data-view]').forEach((other) => other.setAttribute('aria-pressed', String(other === button)));
+        render();
+      }));
+      $$('[data-view]').forEach((button) => button.setAttribute('aria-pressed', String(button.dataset.view === state.view)));
+      sortSelect.addEventListener('change', render);
+      blurToggle.checked = store.getRaw(KEYS.blur) === 'true';
+      blurToggle.addEventListener('change', () => { store.set(KEYS.blur, String(blurToggle.checked)); render(); });
+      searchInput.addEventListener('input', debounce(() => { state.query = searchInput.value; render(); }, 180));
+    }
+
+    function bindSearchShortcuts() {
+      const searchBox = $('#searchBox');
+      const toggle = $('#searchToggle');
+      toggle.addEventListener('click', () => {
+        const open = searchBox.classList.toggle('is-open');
+        toggle.setAttribute('aria-expanded', String(open));
+        if (open) searchInput.focus();
+      });
+      document.addEventListener('keydown', (event) => {
+        if (event.key !== '/' || isTypingTarget(event.target) || document.querySelector('dialog[open]')) return;
+        event.preventDefault();
+        searchBox.classList.add('is-open');
+        searchInput.focus();
+      });
+      $('#searchHint').hidden = window.matchMedia('(hover: none)').matches;
+    }
+
+    function bindSelection() {
+      $('#selectMode').addEventListener('click', () => setSelecting(!state.selecting));
+      $('#selectDone').addEventListener('click', () => setSelecting(false));
+      $('#selectAll').addEventListener('click', () => { state.visible.forEach((video) => state.selected.add(video.name)); render(); updateSelectionBar(); });
+      $('#selectNone').addEventListener('click', () => { state.selected.clear(); render(); updateSelectionBar(); });
+      deleteSelectedBtn.addEventListener('click', () => deleteVideos([...state.selected]));
+    }
+
+    const thumbnailFiller = createThumbnailFiller((name) => {
+      const video = state.videos.find((item) => item.name === name);
+      if (video) video.thumbnail_exists = true;
+      writeListCache(state.videos);
+      $$(`.card[data-name="${CSS.escape(name)}"] .card-thumb`).forEach((wrapper) => {
+        wrapper.querySelector('.placeholder')?.remove();
+        const img = Object.assign(document.createElement('img'), { alt: '', decoding: 'async', src: `${thumbnailUrl(name)}&t=${Date.now()}` });
+        wrapper.prepend(img);
+      });
+    });
+
+    [grid, continueGrid, gridNotice].forEach((element) => element.addEventListener('click', onGridClick));
+    [grid, continueGrid].forEach((element) => {
+      element.addEventListener('load', onThumbSettled, true);
+      element.addEventListener('error', onThumbSettled, true);
+    });
+    bindToolbar();
+    bindSearchShortcuts();
+    bindSelection();
+    initUploader({ onFileStored: refreshLibrary });
+    loadVideos();
+    loadStats();
   }
-  if (video) {
-    video.addEventListener('play', resetHide);
-    video.addEventListener('pause', () => { if (playerControls) playerControls.classList.add('active'); });
+
+  function isTypingTarget(element) {
+    return element instanceof HTMLElement && (element.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(element.tagName));
   }
-}
+
+  // Server-side ffmpeg makes thumbnails for new uploads. This only backfills old browser-decodable files,
+  // two at a time, by grabbing a frame in a hidden <video>.
+  function createThumbnailFiller(onCreated) {
+    const DECODABLE = ['mp4', 'm4v', 'webm', 'mov'];
+    const MAX_PARALLEL = 2;
+    const FRAME_TIMEOUT_MS = 20000;
+    const pending = [];
+    const seen = new Set();
+    let active = 0;
+
+    function queue(videos) {
+      videos
+        .filter((video) => !video.thumbnail_exists && DECODABLE.includes(video.ext) && !seen.has(video.name))
+        .forEach((video) => { seen.add(video.name); pending.push(video); });
+      pump();
+    }
+
+    function pump() {
+      while (active < MAX_PARALLEL && pending.length) {
+        const video = pending.shift();
+        active += 1;
+        captureFrame(video)
+          .then((dataUrl) => uploadFrame(video.name, dataUrl))
+          .then(() => onCreated(video.name))
+          .catch((error) => console.info('[vhhub] thumbnail skipped', video.name, error.message))
+          .finally(() => { active -= 1; pump(); });
+      }
+    }
+
+    function captureFrame(video) {
+      return new Promise((resolve, reject) => {
+        const element = Object.assign(document.createElement('video'), { muted: true, playsInline: true, preload: 'metadata' });
+        const timer = setTimeout(() => finish(new Error('timeout')), FRAME_TIMEOUT_MS);
+        function finish(error, dataUrl) {
+          clearTimeout(timer);
+          element.removeAttribute('src');
+          element.load();
+          if (error) reject(error); else resolve(dataUrl);
+        }
+        element.addEventListener('loadedmetadata', () => { element.currentTime = Math.min(Math.max(element.duration * 0.1, 1), 30); }, { once: true });
+        element.addEventListener('seeked', () => {
+          try { finish(null, drawFrame(element)); } catch (error) { finish(error); }
+        }, { once: true });
+        element.addEventListener('error', () => finish(new Error('decode_failed')), { once: true });
+        element.src = `${API_URL}?action=stream&path=${encodeURIComponent(video.path)}`;
+      });
+    }
+
+    function drawFrame(element) {
+      const scale = Math.min(1, 640 / Math.max(element.videoWidth, element.videoHeight));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(element.videoWidth * scale);
+      canvas.height = Math.round(element.videoHeight * scale);
+      if (!canvas.width || !canvas.height) throw new Error('no_video_track');
+      canvas.getContext('2d').drawImage(element, 0, 0, canvas.width, canvas.height);
+      return canvas.toDataURL('image/jpeg', 0.82);
+    }
+
+    async function uploadFrame(name, dataUrl) {
+      const body = new FormData();
+      body.append('file', name);
+      body.append('image', dataUrl);
+      const response = await fetch(`${API_URL}?action=upload_thumbnail`, { method: 'POST', body, credentials: 'same-origin' });
+      await parseApiResponse(response);
+    }
+
+    return { queue };
+  }
+
+  // ═══════════════════════════════════════════════════════════
+  // UPLOADER
+  // Protocol v2: init (dedup id, resume list, conflict) → raw chunks at fixed offsets → finalize (rename, no merge).
+  // ═══════════════════════════════════════════════════════════
+  const UPLOAD_MAX_INFLIGHT = 3;     // php-fpm has 8 workers; leave room for browsing while uploading
+  const UPLOAD_MAX_ATTEMPTS = 6;
+  const UPLOAD_CHUNK_TIMEOUT_MS = 180000;
+  const UPLOAD_SPEED_WINDOW_MS = 6000;
+  const RETRYABLE_STATUS = new Set([0, 408, 425, 429, 500, 502, 503, 504, 520, 522, 524]);
+  const STATE_LABEL = {
+    queued: 'Chờ', preparing: 'Kiểm tra', uploading: 'Đang tải', finalizing: 'Ghép file',
+    done: 'Xong', skipped: 'Bỏ qua', paused: 'Tạm dừng', error: 'Lỗi',
+  };
+
+  function initUploader({ onFileStored }) {
+    const dialog = $('#uploadDialog');
+    const queueList = $('#uploadQueue');
+    const summary = $('#uploadSummary');
+    const tray = $('#uploadTray');
+    const fileInput = $('#fileInput');
+    const dropzone = $('#dropzone');
+    const buttons = Object.fromEntries($$('[data-upload]', dialog).map((button) => [button.dataset.upload, button]));
+
+    const items = [];
+    const activeRequests = new Set();
+    const speedSamples = [];
+    let running = false;
+    let stopRequested = false;
+    let wakeLock = null;
+    let renderQueued = false;
+
+    function addFiles(fileList) {
+      let rejected = 0;
+      Array.from(fileList).forEach((file) => {
+        const extension = file.name.split('.').pop().toLowerCase();
+        if (!VIDEO_EXTENSIONS.includes(extension)) { rejected += 1; return; }
+        const duplicate = items.some((item) => item.file.name === file.name && item.file.size === file.size && !['done', 'skipped'].includes(item.state));
+        if (duplicate) return;
+        items.push(createItem(file));
+      });
+      if (rejected) toast(`Bỏ qua ${rejected} file không phải video (chỉ nhận ${VIDEO_EXTENSIONS.join(', ').toUpperCase()}).`, 'error');
+      renderQueue();
+    }
+
+    function createItem(file) {
+      const element = document.createElement('li');
+      element.className = 'upload-item';
+      element.innerHTML = `
+        <div class="upload-item-row">
+          <span class="upload-item-name" title="${escapeHtml(file.name)}">${escapeHtml(file.name)}</span>
+          <span class="upload-item-state mono"></span>
+          <button type="button" class="icon-btn" data-remove aria-label="Bỏ ${escapeHtml(file.name)} khỏi danh sách">${ICONS.close}</button>
+        </div>
+        <div class="meter"><span></span></div>
+        <p class="upload-item-error" hidden></p>`;
+      const item = {
+        file, element, state: 'queued', uploadId: null, chunkSize: 0, totalChunks: 0,
+        pending: [], completed: new Set(), inflightBytes: new Map(), bytesDone: 0, error: '',
+      };
+      $('[data-remove]', element).addEventListener('click', () => removeItem(item));
+      queueList.appendChild(element);
+      return item;
+    }
+
+    async function removeItem(item) {
+      if (['uploading', 'preparing', 'finalizing'].includes(item.state)) return;
+      items.splice(items.indexOf(item), 1);
+      item.element.remove();
+      renderQueue();
+      if (item.uploadId && !['done', 'skipped'].includes(item.state)) {
+        try { await apiPost('upload_abort', { uploadId: item.uploadId }); } catch (error) { console.warn('[vhhub] abort failed, server GC will clean it', error); }
+      }
+    }
+
+    function itemPercent(item) {
+      if (item.state === 'done') return 100;
+      const inflight = [...item.inflightBytes.values()].reduce((sum, bytes) => sum + bytes, 0);
+      return item.file.size ? Math.min(100, ((item.bytesDone + inflight) / item.file.size) * 100) : 0;
+    }
+
+    function renderItem(item) {
+      const { element } = item;
+      element.dataset.state = item.state;
+      const percent = Math.floor(itemPercent(item));
+      const showPercent = ['paused', 'error'].includes(item.state) && percent > 0;
+      $('.upload-item-state', element).textContent = item.state === 'uploading'
+        ? `${percent}% · ${formatBytes(item.file.size)}`
+        : `${STATE_LABEL[item.state]}${showPercent ? ` ${percent}%` : ''} · ${formatBytes(item.file.size)}`;
+      $('.meter span', element).style.transform = `scaleX(${(itemPercent(item) / 100).toFixed(4)})`;
+      $('[data-remove]', element).hidden = ['uploading', 'preparing', 'finalizing'].includes(item.state);
+      const errorLine = $('.upload-item-error', element);
+      errorLine.hidden = !item.error;
+      errorLine.textContent = item.error;
+    }
+
+    function totals() {
+      const active = items.filter((item) => !['skipped'].includes(item.state));
+      const totalBytes = active.reduce((sum, item) => sum + item.file.size, 0);
+      const sentBytes = active.reduce((sum, item) => sum + (itemPercent(item) / 100) * item.file.size, 0);
+      return { totalBytes, sentBytes, done: items.filter((item) => item.state === 'done').length, failed: items.filter((item) => item.state === 'error').length };
+    }
+
+    function currentSpeed() {
+      const now = performance.now();
+      while (speedSamples.length && now - speedSamples[0].at > UPLOAD_SPEED_WINDOW_MS) speedSamples.shift();
+      if (speedSamples.length < 2) return 0;
+      const bytes = speedSamples.reduce((sum, sample) => sum + sample.bytes, 0);
+      return bytes / ((now - speedSamples[0].at) / 1000);
+    }
+
+    function renderQueue() {
+      renderQueued = false;
+      items.forEach(renderItem);
+      const { totalBytes, sentBytes, done, failed } = totals();
+      const hasWork = items.some((item) => ['queued', 'paused', 'error'].includes(item.state));
+      buttons.start.hidden = running || !hasWork;
+      buttons.start.textContent = items.some((item) => ['paused', 'error'].includes(item.state)) ? 'Tải tiếp' : 'Bắt đầu tải';
+      buttons.stop.hidden = !running;
+      buttons.clear.hidden = running || items.length === 0;
+      const speed = currentSpeed();
+      const eta = speed > 0 ? formatDuration((totalBytes - sentBytes) / speed) : '';
+      summary.textContent = items.length === 0 ? ''
+        : running ? `${formatBytes(speed)}/s${eta ? ` · còn ${eta}` : ''} · ${done}/${items.length} xong`
+          : `${items.length} file · ${formatBytes(totalBytes)}${failed ? ` · ${failed} lỗi` : ''}`;
+      tray.hidden = !running || dialog.open;
+      $('#uploadTrayText').textContent = `Đang tải ${done}/${items.length} · ${Math.floor(totalBytes ? (sentBytes / totalBytes) * 100 : 0)}%${speed > 0 ? ` · ${formatBytes(speed)}/s` : ''}`;
+      $('#uploadTrayMeter').style.transform = `scaleX(${totalBytes ? (sentBytes / totalBytes).toFixed(4) : 0})`;
+    }
+
+    function scheduleRender() {
+      if (renderQueued) return;
+      renderQueued = true;
+      requestAnimationFrame(renderQueue);
+    }
+
+    async function prepareItem(item, conflictPolicy) {
+      item.state = 'preparing';
+      item.error = '';
+      scheduleRender();
+      const meta = { fileName: item.file.name, size: item.file.size, lastModified: item.file.lastModified };
+      let session;
+      try {
+        session = await apiPost('upload_init', { ...meta, conflict: conflictPolicy });
+      } catch (error) {
+        if (!(error instanceof ApiError) || error.code !== 'conflict') throw error;
+        const choice = await askConflict(item.file.name);
+        if (choice === 'skip') { item.state = 'skipped'; return; }
+        session = await apiPost('upload_init', { ...meta, conflict: choice });
+      }
+      if (session.skipped) { item.state = 'skipped'; return; }
+      applySession(item, session);
+    }
+
+    function applySession(item, session) {
+      const received = new Set(session.received || []);
+      item.uploadId = session.uploadId;
+      item.chunkSize = session.chunkSize;
+      item.totalChunks = session.totalChunks;
+      item.completed = received;
+      item.pending = Array.from({ length: session.totalChunks }, (_, index) => index).filter((index) => !received.has(index));
+      item.bytesDone = [...received].reduce((sum, index) => sum + chunkLength(item, index), 0);
+      item.state = 'uploading';
+    }
+
+    const chunkLength = (item, index) => Math.min(item.chunkSize, item.file.size - index * item.chunkSize);
+
+    function sendChunk(item, index) {
+      return new Promise((resolve, reject) => {
+        const start = index * item.chunkSize;
+        const request = new XMLHttpRequest();
+        activeRequests.add(request);
+        request.open('POST', apiUrl('upload_chunk', { id: item.uploadId, index }));
+        request.timeout = UPLOAD_CHUNK_TIMEOUT_MS;
+        request.setRequestHeader('Content-Type', 'application/octet-stream');
+        let lastLoaded = 0;
+        request.upload.onprogress = (event) => {
+          speedSamples.push({ at: performance.now(), bytes: event.loaded - lastLoaded });
+          lastLoaded = event.loaded;
+          item.inflightBytes.set(index, event.loaded);
+          scheduleRender();
+        };
+        const settle = (error) => {
+          activeRequests.delete(request);
+          item.inflightBytes.delete(index);
+          if (error) reject(error); else resolve();
+        };
+        request.onload = () => settle(request.status >= 200 && request.status < 300 ? null : xhrError(request));
+        request.onerror = () => settle(new ApiError(0, 'network', 'Mất kết nối khi đang gửi.'));
+        request.ontimeout = () => settle(new ApiError(0, 'timeout', 'Gửi chunk quá lâu, đang thử lại.'));
+        request.onabort = () => settle(new ApiError(-1, 'aborted', 'Đã dừng.'));
+        request.send(item.file.slice(start, start + item.chunkSize));
+      });
+    }
+
+    function xhrError(request) {
+      try {
+        const payload = JSON.parse(request.responseText);
+        return new ApiError(request.status, payload.error || `http_${request.status}`, payload.message || describeHttpStatus(request.status));
+      } catch (error) {
+        return new ApiError(request.status, `http_${request.status}`, describeHttpStatus(request.status));
+      }
+    }
+
+    async function sendChunkWithRetry(item, index) {
+      for (let attempt = 1; ; attempt += 1) {
+        try {
+          await sendChunk(item, index);
+          return;
+        } catch (error) {
+          const retryable = RETRYABLE_STATUS.has(error.status) && error.code !== 'aborted';
+          if (!retryable || attempt >= UPLOAD_MAX_ATTEMPTS || stopRequested) throw error;
+          await sleep(Math.min(1000 * 2 ** (attempt - 1), 15000));
+        }
+      }
+    }
+
+    function nextChunk() {
+      for (const item of items) {
+        if (item.state === 'uploading' && item.pending.length) return { item, index: item.pending.shift() };
+      }
+      return null;
+    }
+
+    async function chunkWorker() {
+      for (let job = nextChunk(); job && !stopRequested; job = nextChunk()) {
+        const { item, index } = job;
+        try {
+          await sendChunkWithRetry(item, index);
+          item.completed.add(index);
+          item.bytesDone += chunkLength(item, index);
+          if (item.completed.size === item.totalChunks) await finalizeItem(item);
+        } catch (error) {
+          failChunk(item, index, error);
+        }
+        scheduleRender();
+      }
+    }
+
+    function failChunk(item, index, error) {
+      if (error.code === 'aborted' || stopRequested) {
+        item.pending.unshift(index);
+        return;
+      }
+      item.state = 'error';
+      item.pending = [];
+      item.error = error.code === 'no_session'
+        ? 'Phiên tải trên server đã hết hạn. Bấm “Tải tiếp” để bắt đầu lại file này.'
+        : error.message;
+    }
+
+    async function finalizeItem(item) {
+      item.state = 'finalizing';
+      scheduleRender();
+      try {
+        await apiPost('upload_finalize', { uploadId: item.uploadId });
+        item.state = 'done';
+      } catch (error) {
+        item.state = 'error';
+        item.error = error.message;
+      }
+    }
+
+    async function prepareAll(conflictPolicy) {
+      for (const item of items) {
+        if (stopRequested) return;
+        if (!['queued', 'paused', 'error'].includes(item.state)) continue;
+        try {
+          await prepareItem(item, conflictPolicy);
+        } catch (error) {
+          item.state = 'error';
+          item.error = error instanceof ApiError ? error.message : 'Không liên lạc được server.';
+        }
+        scheduleRender();
+      }
+    }
+
+    async function start() {
+      if (running) return;
+      running = true;
+      stopRequested = false;
+      await holdWakeLock();
+      renderQueue();
+      const conflictPolicy = $('input[name="conflict"]:checked', dialog)?.value || 'ask';
+      await prepareAll(conflictPolicy);
+      // A resumed session can already hold every chunk (connection dropped right before finalize):
+      // no worker would ever pick it up, so finalize those directly.
+      for (const item of items) {
+        if (!stopRequested && item.state === 'uploading' && item.totalChunks > 0 && item.completed.size === item.totalChunks) {
+          await finalizeItem(item);
+        }
+      }
+      await Promise.all(Array.from({ length: UPLOAD_MAX_INFLIGHT }, chunkWorker));
+      finishRun();
+    }
+
+    function finishRun() {
+      items.filter((item) => ['uploading', 'preparing'].includes(item.state)).forEach((item) => { item.state = 'paused'; });
+      running = false;
+      releaseWakeLock();
+      renderQueue();
+      const { done, failed } = totals();
+      if (failed) toast(`${failed} file lỗi. Bấm “Tải tiếp”, phần đã lên không phải gửi lại.`, 'error');
+      else if (!stopRequested && done && !dialog.open) toast(`Đã tải xong ${done} video.`);
+      if (done) onFileStored();
+    }
+
+    function stop() {
+      stopRequested = true;
+      activeRequests.forEach((request) => request.abort());
+    }
+
+    async function holdWakeLock() {
+      if (!('wakeLock' in navigator)) return;
+      try {
+        wakeLock = await navigator.wakeLock.request('screen');
+      } catch (error) {
+        console.info('[vhhub] wake lock unavailable', error.message);
+      }
+    }
+
+    function releaseWakeLock() {
+      wakeLock?.release().catch((error) => console.info('[vhhub] wake lock release', error.message));
+      wakeLock = null;
+    }
+
+    function bindDropzone() {
+      ['dragenter', 'dragover'].forEach((type) => dropzone.addEventListener(type, (event) => { event.preventDefault(); dropzone.classList.add('is-over'); }));
+      ['dragleave', 'drop'].forEach((type) => dropzone.addEventListener(type, () => dropzone.classList.remove('is-over')));
+      dropzone.addEventListener('drop', (event) => { event.preventDefault(); addFiles(event.dataTransfer.files); });
+      fileInput.addEventListener('change', () => { addFiles(fileInput.files); fileInput.value = ''; });
+    }
+
+    function bindControls() {
+      $('#openUpload').addEventListener('click', () => { dialog.showModal(); renderQueue(); });
+      tray.addEventListener('click', () => { dialog.showModal(); renderQueue(); });
+      buttons.minimize.addEventListener('click', () => dialog.close());
+      buttons.close.addEventListener('click', () => dialog.close());
+      dialog.addEventListener('close', renderQueue);
+      buttons.start.addEventListener('click', start);
+      buttons.stop.addEventListener('click', stop);
+      buttons.clear.addEventListener('click', () => {
+        items.filter((item) => !['uploading', 'preparing', 'finalizing'].includes(item.state)).forEach(removeItem);
+      });
+      window.addEventListener('beforeunload', (event) => {
+        if (!running) return;
+        event.preventDefault();
+        event.returnValue = '';
+      });
+      document.addEventListener('visibilitychange', () => {
+        // The browser silently releases the lock when the tab is hidden; the sentinel object stays around.
+        if (running && document.visibilityState === 'visible' && (!wakeLock || wakeLock.released)) holdWakeLock();
+      });
+    }
+
+    bindDropzone();
+    bindControls();
+  }
+
+  // ═══════════════════════════════════════════════════════════
+  // PLAYER PAGE
+  // ═══════════════════════════════════════════════════════════
+  const SEEK_STEP_SECONDS = 10;
+  const VOLUME_STEP = 0.1;
+  const IDLE_HIDE_MS = 2500;
+  const DOUBLE_TAP_MS = 300;
+  const PROGRESS_SAVE_MS = 5000;
+  const SPEEDS = [1, 1.25, 1.5, 2, 0.5, 0.75];
+
+  function initPlayerPage() {
+    const bootElement = $('#playerBoot');
+    if (!bootElement) return;
+    const boot = JSON.parse(bootElement.textContent);
+    const video = $('#video');
+    const stage = $('#stage');
+    const ui = {
+      play: $('#playBtn'), mute: $('#muteBtn'), volume: $('#volume'), time: $('#timeText'),
+      speed: $('#speedBtn'), pip: $('#pipBtn'), fullscreen: $('#fsBtn'), seek: $('#seek'),
+      played: $('#seekPlayed'), buffered: $('#seekBuffered'), tip: $('#seekTip'),
+      error: $('#stageError'), errorText: $('#stageErrorText'),
+    };
+
+    $('#sizeText').textContent = formatBytes(Number($('#sizeText').dataset.bytes));
+    watchHistory.add({ name: boot.file, path: boot.path, title: boot.title });
+
+    const controls = createPlaybackControls(video, stage, ui, boot);
+    bindPlayerKeyboard(video, controls);
+    bindWatchActions(boot);
+    persistProgress(video, boot.path);
+    renderUpNext(boot);
+  }
+
+  function createPlaybackControls(video, stage, ui, boot) {
+    let idleTimer = 0;
+    let scrubbing = false;
+    let speedIndex = 0;
+
+    const toggleIcon = (button, showName) => $$('[data-icon]', button).forEach((icon) => { icon.hidden = icon.dataset.icon !== showName; });
+
+    function togglePlay() {
+      if (video.paused || video.ended) {
+        video.play().catch((error) => toast(`Không phát được: ${error.message}`, 'error'));
+      } else {
+        video.pause();
+      }
+    }
+
+    function seekBy(seconds) {
+      if (!Number.isFinite(video.duration)) return;
+      video.currentTime = Math.min(Math.max(video.currentTime + seconds, 0), video.duration);
+      const flash = seconds < 0 ? $('#flashBack') : $('#flashFwd');
+      flash.classList.remove('is-shown');
+      void flash.offsetWidth; // restart the CSS animation
+      flash.classList.add('is-shown');
+    }
+
+    function setVolume(level) {
+      video.volume = Math.min(Math.max(level, 0), 1);
+      video.muted = video.volume === 0;
+    }
+
+    function syncTime() {
+      const duration = Number.isFinite(video.duration) ? video.duration : 0;
+      if (!scrubbing) ui.played.style.transform = `scaleX(${duration ? video.currentTime / duration : 0})`;
+      ui.time.textContent = `${formatTime(video.currentTime)} / ${formatTime(duration)}`;
+      ui.seek.setAttribute('aria-valuemax', String(Math.floor(duration)));
+      ui.seek.setAttribute('aria-valuenow', String(Math.floor(video.currentTime)));
+      ui.seek.setAttribute('aria-valuetext', `${formatTime(video.currentTime)} trên ${formatTime(duration)}`);
+    }
+
+    function syncBuffered() {
+      const { buffered, duration, currentTime } = video;
+      if (!Number.isFinite(duration) || duration === 0) return;
+      for (let range = 0; range < buffered.length; range += 1) {
+        if (buffered.start(range) <= currentTime && currentTime <= buffered.end(range)) {
+          ui.buffered.style.transform = `scaleX(${buffered.end(range) / duration})`;
+          return;
+        }
+      }
+    }
+
+    function syncVolume() {
+      toggleIcon(ui.mute, video.muted || video.volume === 0 ? 'mute' : 'volume');
+      ui.mute.setAttribute('aria-label', video.muted ? 'Bật tiếng' : 'Tắt tiếng');
+      ui.volume.value = video.muted ? '0' : String(video.volume);
+      store.set(KEYS.volume, String(video.volume));
+    }
+
+    function wake() {
+      stage.classList.remove('is-idle');
+      clearTimeout(idleTimer);
+      idleTimer = setTimeout(() => { if (!video.paused) stage.classList.add('is-idle'); }, IDLE_HIDE_MS);
+    }
+
+    function ratioFromPointer(event) {
+      const rect = ui.seek.getBoundingClientRect();
+      return Math.min(Math.max((event.clientX - rect.left) / rect.width, 0), 1);
+    }
+
+    function bindSeekBar() {
+      ui.seek.addEventListener('pointerdown', (event) => {
+        if (!Number.isFinite(video.duration)) return;
+        scrubbing = true;
+        ui.seek.setPointerCapture(event.pointerId);
+        ui.played.style.transform = `scaleX(${ratioFromPointer(event)})`;
+      });
+      ui.seek.addEventListener('pointermove', (event) => {
+        const ratio = ratioFromPointer(event);
+        ui.tip.textContent = formatTime(ratio * (video.duration || 0));
+        ui.tip.style.left = `${ratio * 100}%`;
+        if (scrubbing) ui.played.style.transform = `scaleX(${ratio})`;
+      });
+      ui.seek.addEventListener('pointerup', (event) => {
+        if (!scrubbing) return;
+        scrubbing = false;
+        video.currentTime = ratioFromPointer(event) * video.duration;
+      });
+      ui.seek.addEventListener('pointercancel', () => { scrubbing = false; });
+      ui.seek.addEventListener('keydown', (event) => {
+        const steps = { ArrowLeft: -5, ArrowRight: 5, PageDown: -60, PageUp: 60 };
+        if (event.key in steps) { event.preventDefault(); event.stopPropagation(); seekBy(steps[event.key]); }
+        if (event.key === 'Home') { event.preventDefault(); video.currentTime = 0; }
+        if (event.key === 'End' && Number.isFinite(video.duration)) { event.preventDefault(); video.currentTime = video.duration - 1; }
+      });
+    }
+
+    function bindStageGestures() {
+      let lastTap = { at: 0, side: '' };
+      stage.addEventListener('pointermove', wake);
+      video.addEventListener('click', (event) => {
+        if (event.pointerType === 'mouse' || !event.pointerType) { togglePlay(); return; }
+        const rect = video.getBoundingClientRect();
+        const third = (event.clientX - rect.left) / rect.width;
+        const side = third < 1 / 3 ? 'back' : third > 2 / 3 ? 'fwd' : 'mid';
+        const now = performance.now();
+        if (side !== 'mid' && lastTap.side === side && now - lastTap.at < DOUBLE_TAP_MS) {
+          seekBy(side === 'back' ? -SEEK_STEP_SECONDS : SEEK_STEP_SECONDS);
+          lastTap = { at: 0, side: '' };
+          return;
+        }
+        const controlsWereHidden = stage.classList.contains('is-idle');
+        lastTap = { at: now, side };
+        wake();
+        if (!controlsWereHidden && side === 'mid') togglePlay();
+      });
+    }
+
+    function showError() {
+      stage.classList.remove('is-buffering');
+      const playable = ['video/mp4', 'video/webm'].includes(boot.mime);
+      ui.errorText.textContent = playable
+        ? 'Không tải được video. Server trên điện thoại có thể đang khởi động lại hoặc mất kết nối. Tải lại trang sau ít giây.'
+        : `Trình duyệt này không phát được định dạng ${boot.ext.toUpperCase()}. Thử Safari trên iPhone, VLC, hoặc tải file về máy.`;
+      ui.error.hidden = false;
+    }
+
+    async function toggleFullscreen() {
+      try {
+        if (document.fullscreenElement || document.webkitFullscreenElement) {
+          await (document.exitFullscreen || document.webkitExitFullscreen).call(document);
+        } else if (stage.requestFullscreen || stage.webkitRequestFullscreen) {
+          await (stage.requestFullscreen || stage.webkitRequestFullscreen).call(stage);
+          // Orientation lock only exists on some mobile browsers; refusing it is normal, not an error.
+          screen.orientation?.lock?.('landscape')?.catch((error) => console.info('[vhhub] orientation lock', error.message));
+        } else if (video.webkitEnterFullscreen) {
+          video.webkitEnterFullscreen(); // iOS Safari only allows fullscreen on <video>
+        }
+      } catch (error) {
+        toast('Trình duyệt không cho mở toàn màn hình.', 'error');
+      }
+    }
+
+    async function togglePip() {
+      try {
+        if (document.pictureInPictureElement) await document.exitPictureInPicture();
+        else await video.requestPictureInPicture();
+      } catch (error) {
+        toast('Không mở được cửa sổ nổi.', 'error');
+      }
+    }
+
+    function cycleSpeed() {
+      speedIndex = (speedIndex + 1) % SPEEDS.length;
+      video.playbackRate = SPEEDS[speedIndex];
+      ui.speed.textContent = `${SPEEDS[speedIndex]}x`;
+      ui.speed.setAttribute('aria-label', `Tốc độ phát ${SPEEDS[speedIndex]}x`);
+    }
+
+    function bindMediaEvents() {
+      video.addEventListener('play', () => { toggleIcon(ui.play, 'pause'); ui.play.setAttribute('aria-label', 'Tạm dừng'); wake(); });
+      video.addEventListener('pause', () => { toggleIcon(ui.play, 'play'); ui.play.setAttribute('aria-label', 'Phát'); stage.classList.remove('is-idle'); });
+      video.addEventListener('waiting', () => stage.classList.add('is-buffering'));
+      ['playing', 'canplay', 'seeked'].forEach((type) => video.addEventListener(type, () => stage.classList.remove('is-buffering')));
+      video.addEventListener('timeupdate', syncTime);
+      video.addEventListener('progress', syncBuffered);
+      video.addEventListener('durationchange', syncTime);
+      video.addEventListener('volumechange', syncVolume);
+      video.addEventListener('error', showError);
+      $('source', video)?.addEventListener('error', showError);
+      document.addEventListener('fullscreenchange', () => toggleIcon(ui.fullscreen, document.fullscreenElement ? 'shrink' : 'expand'));
+    }
+
+    function bindButtons() {
+      ui.play.addEventListener('click', togglePlay);
+      ui.mute.addEventListener('click', () => { video.muted = !video.muted; if (!video.muted && video.volume === 0) video.volume = 0.5; });
+      ui.volume.addEventListener('input', () => setVolume(Number(ui.volume.value)));
+      ui.speed.addEventListener('click', cycleSpeed);
+      ui.fullscreen.addEventListener('click', toggleFullscreen);
+      if (document.pictureInPictureEnabled) ui.pip.addEventListener('click', togglePip); else ui.pip.hidden = true;
+    }
+
+    const savedVolume = Number(store.getRaw(KEYS.volume));
+    if (store.getRaw(KEYS.volume) !== null && Number.isFinite(savedVolume)) video.volume = Math.min(Math.max(savedVolume, 0), 1);
+    bindMediaEvents();
+    bindButtons();
+    bindSeekBar();
+    bindStageGestures();
+    syncVolume();
+
+    return { togglePlay, seekBy, setVolume, toggleFullscreen, toggleMute: () => { video.muted = !video.muted; }, wake };
+  }
+
+  function bindPlayerKeyboard(video, controls) {
+    document.addEventListener('keydown', (event) => {
+      if (isTypingTarget(event.target) || document.querySelector('dialog[open]') || event.ctrlKey || event.metaKey || event.altKey) return;
+      const key = event.key.toLowerCase();
+      const actions = {
+        ' ': controls.togglePlay, k: controls.togglePlay,
+        arrowleft: () => controls.seekBy(-SEEK_STEP_SECONDS), j: () => controls.seekBy(-SEEK_STEP_SECONDS),
+        arrowright: () => controls.seekBy(SEEK_STEP_SECONDS), l: () => controls.seekBy(SEEK_STEP_SECONDS),
+        arrowup: () => controls.setVolume(video.volume + VOLUME_STEP),
+        arrowdown: () => controls.setVolume(video.volume - VOLUME_STEP),
+        f: controls.toggleFullscreen, m: controls.toggleMute,
+      };
+      if (/^[0-9]$/.test(key) && Number.isFinite(video.duration)) {
+        video.currentTime = (Number(key) / 10) * video.duration;
+      } else if (actions[key]) {
+        if (key === ' ' && event.target instanceof HTMLButtonElement) return; // let the focused button handle Space
+        actions[key]();
+      } else {
+        return;
+      }
+      event.preventDefault();
+      controls.wake();
+    });
+  }
+
+  function persistProgress(video, path) {
+    let resumed = false;
+    const save = () => {
+      if (!Number.isFinite(video.duration) || video.currentTime <= 0) return;
+      if (video.currentTime / video.duration > CONTINUE_MAX_PCT / 100) progress.clear(path);
+      else progress.save(path, video.currentTime, video.duration);
+    };
+    video.addEventListener('loadedmetadata', () => {
+      const saved = progress.get(path);
+      if (resumed || !saved || saved.current < 5 || saved.current > video.duration - 10) return;
+      resumed = true;
+      video.currentTime = saved.current;
+      toast(`Xem tiếp từ ${formatTime(saved.current)}. Bấm 0 để xem lại từ đầu.`);
+    });
+    const timer = setInterval(() => { if (!video.paused) save(); }, PROGRESS_SAVE_MS);
+    video.addEventListener('pause', save);
+    video.addEventListener('ended', () => progress.clear(path));
+    window.addEventListener('pagehide', () => {
+      save();
+      clearInterval(timer);
+      // Drop the media connection right away so the phone's php-fpm worker is not held by a dead tab.
+      video.pause();
+      video.removeAttribute('src');
+      $$('source', video).forEach((source) => source.removeAttribute('src'));
+      video.load();
+    });
+  }
+
+  function bindWatchActions(boot) {
+    const favoriteButton = $('#favBtn');
+    const titleElement = $('#watchTitle');
+    favoriteButton.setAttribute('aria-pressed', String(favorites.has(boot.file)));
+    favoriteButton.addEventListener('click', () => favoriteButton.setAttribute('aria-pressed', String(favorites.toggle(boot.file))));
+    $('#shareBtn').addEventListener('click', () => copyShareLink(boot.path));
+    $('#renameBtn').addEventListener('click', async () => {
+      const nextTitle = await askRename(titleElement.textContent);
+      if (nextTitle === null || nextTitle === titleElement.textContent) return;
+      try {
+        const saved = await saveTitle(boot.file, nextTitle);
+        titleElement.textContent = saved || boot.file;
+        document.title = `${titleElement.textContent} · VHHub`;
+        const cached = readListCache();
+        const entry = cached?.find((item) => item.name === boot.file);
+        if (entry) { entry.title_custom = saved; writeListCache(cached); }
+      } catch (error) {
+        toast(error instanceof ApiError ? error.message : 'Không lưu được tên mới.', 'error');
+      }
+    });
+  }
+
+  async function renderUpNext(boot) {
+    const list = $('#upNext');
+    let videos = readListCache();
+    try {
+      if (!videos) {
+        videos = await apiGet('list');
+        writeListCache(videos);
+      }
+    } catch (error) {
+      list.innerHTML = '<li class="mono">Không tải được danh sách gợi ý.</li>';
+      return;
+    }
+    const picks = videos
+      .filter((video) => video.name !== boot.file)
+      .map((video) => ({ video, score: nameSimilarity(boot.file, video.name) * 4 - (progress.percent(video.path) > 90 ? 2 : 0) + Math.random() * 0.3 }))
+      .sort((a, b) => b.score - a.score)
+      .slice(0, SUGGEST_LIMIT)
+      .map(({ video }) => video);
+    list.innerHTML = picks.map((video) => `
+      <li><a href="${escapeHtml(playerHref(video))}">
+        <span class="card-thumb">${video.thumbnail_exists ? `<img src="${escapeHtml(thumbnailUrl(video.name))}" alt="" loading="lazy" decoding="async" class="is-loaded">` : '<span class="placeholder">Chưa có ảnh</span>'}</span>
+        <span><span class="up-next-title">${escapeHtml(displayTitle(video))}</span><span class="card-meta mono">${formatBytes(video.size)} · ${escapeHtml(video.ext.toUpperCase())}</span></span>
+      </a></li>`).join('') || '<li class="mono">Chưa có video khác.</li>';
+  }
+
+  // Icons duplicated from partials/icons.php for client-rendered markup; keep the two in sync.
+  const svg = (body) => `<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="square" aria-hidden="true" focusable="false">${body}</svg>`;
+  const ICONS = {
+    heart: svg('<path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z"/>'),
+    share: svg('<path d="M14 5h5v5M19 5l-8 8"/><path d="M18 14v5H5V6h5"/>'),
+    pencil: svg('<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="m13 7 4 4"/>'),
+    trash: svg('<path d="M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1-13M9 7V4h6v3"/>'),
+    close: svg('<path d="M6 6l12 12M18 6 6 18"/>'),
+  };
+  const CHECK_ICON = svg('<path d="m5 12 5 5 9-10"/>');
+
+  const page = document.body.dataset.page;
+  if (page === 'library') initLibraryPage();
+  if (page === 'player') initPlayerPage();
+})();

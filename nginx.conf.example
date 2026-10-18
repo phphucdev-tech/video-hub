@@ -18,6 +18,8 @@ http {
 
     # Upload file lớn
     client_max_body_size  10000M;
+    # Keep each 16 MB upload chunk in RAM so nginx does not spool it before PHP writes it.
+    client_body_buffer_size 20m;
     client_body_timeout   600s;
     client_header_timeout  60s;
     send_timeout           600s;
@@ -31,6 +33,11 @@ http {
         server_name _;
         root        [PROJECT_DIR];
         index       index.php;
+
+        location ~ /\. { return 404; }
+        location ^~ /videos/ { return 404; }
+        location ^~ /thumbnails/ { return 404; }
+        location ~* \.(json|log|md|sh|example|txt|lock|tmp|part|bak|key)$ { return 404; }
 
         # ── Static assets — cache 7 ngày ──────────────────────────
         location ~* \.(css|js|svg|ico|webp|jpg|png|woff2?)$ {
@@ -46,7 +53,7 @@ http {
             internal;
             alias      [PROJECT_DIR]/videos/;
             add_header Accept-Ranges  bytes;
-            add_header Cache-Control  "public, max-age=3600";
+            add_header Cache-Control  "private, max-age=3600";  # authenticated media: never in shared caches
         }
 
         # ── Internal: video từ /storage Android ───────────────────
@@ -54,7 +61,7 @@ http {
             internal;
             alias      /storage/emulated/0/Videos/;
             add_header Accept-Ranges  bytes;
-            add_header Cache-Control  "public, max-age=3600";
+            add_header Cache-Control  "private, max-age=3600";  # authenticated media: never in shared caches
         }
 
         # ── PHP-FPM ────────────────────────────────────────────────

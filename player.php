@@ -1,118 +1,121 @@
 <?php
+declare(strict_types=1);
 require __DIR__ . '/auth.php';
-$path = $_GET['path'] ?? '';
-$filename = basename($path);
-if (empty($path)) die("No video specified.");
+require_once __DIR__ . '/lib.php';
+require __DIR__ . '/partials/icons.php';
 
-$extMime = [
-    'mp4' => 'video/mp4',   'mov' => 'video/quicktime',
-    'mkv' => 'video/x-matroska', 'avi' => 'video/x-msvideo',
-    'webm' => 'video/webm', 'm4v' => 'video/mp4',
+const PLAYER_MIME = [
+    'mp4' => 'video/mp4', 'm4v' => 'video/mp4', 'mov' => 'video/quicktime',
+    'webm' => 'video/webm', 'mkv' => 'video/x-matroska', 'avi' => 'video/x-msvideo',
 ];
-$fileExt  = strtolower(pathinfo($filename, PATHINFO_EXTENSION));
-$mimeType = $extMime[$fileExt] ?? 'video/mp4';
+
+$requestedPath = (string)($_GET['path'] ?? '');
+$resolvedPath = $requestedPath !== '' ? vh_resolve_video_path($requestedPath) : null;
+
+if ($resolvedPath === null) {
+    http_response_code(404);
+}
+
+$fileName = $resolvedPath !== null ? basename($resolvedPath) : '';
+$fileExt = strtolower(pathinfo($fileName, PATHINFO_EXTENSION));
+$titles = $resolvedPath !== null ? vh_titles_read() : [];
+$displayTitle = (string)($titles[$fileName] ?? $fileName);
+$fileSize = $resolvedPath !== null ? (int)filesize($resolvedPath) : 0;
+$fileMtime = $resolvedPath !== null ? (int)filemtime($resolvedPath) : 0;
+
+$playerBoot = [
+    'file' => $fileName,
+    'path' => $requestedPath,
+    'ext' => $fileExt,
+    'mime' => PLAYER_MIME[$fileExt] ?? 'video/mp4',
+    'title' => $displayTitle,
+];
 ?>
 <!DOCTYPE html>
-<html lang="en">
+<html lang="vi">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Playing: <?= htmlspecialchars($filename) ?> - VHHub</title>
-    <link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
-    <link rel="stylesheet" href="assets/style.css?v=<?= APP_VER ?>">
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="theme-color" content="#12110f">
+<title><?= htmlspecialchars($resolvedPath !== null ? $displayTitle : 'Không tìm thấy video') ?> · VHHub</title>
+<link rel="icon" type="image/svg+xml" href="assets/favicon.svg">
+<?php require __DIR__ . '/partials/fonts.php'; ?>
+<link rel="stylesheet" href="assets/style.css?v=<?= APP_VER ?>">
 </head>
-<body class="player-page">
-    <script src="assets/loader.js?v=<?= APP_VER ?>"></script>
-    <div id="toastContainer"></div>
-    <header>
-        <a href="index.php" class="logo" style="padding-left:24px;">
-            <svg width="24" height="24" viewBox="0 0 24 24"><path d="M12 2L2 22h20L12 2zm0 6l5 10H7l5-10z"/></svg>
-            <span class="syne-font">VH<span style="color:white">Hub</span></span>
-        </a>
-    </header>
+<body data-page="player" class="player-page">
 
-    <div class="player-layout">
-        <div class="main-player-area">
-            <div class="custom-player-wrapper" id="playerWrapper">
-                <video id="videoPlayer" preload="metadata" playsinline webkit-playsinline x-webkit-airplay="allow">
-                    <source src="api.php?action=stream&path=<?= urlencode($path) ?>"
-                            type="<?= htmlspecialchars($mimeType) ?>">
-                </video>
-                <div class="player-controls" id="playerControls">
-                    <div class="seek-bar-container" id="seekBarContainer">
-                        <div class="seek-bar-fill" id="seekBarFill"></div>
-                    </div>
-                    <div class="controls-row">
-                        <div class="controls-left">
-                            <button class="control-btn" id="playPauseBtn">
-                                <svg width="24" height="24" viewBox="0 0 24 24" fill="currentColor"><polygon points="5 3 19 12 5 21 5 3"/></svg>
-                            </button>
-                            <button class="control-btn" id="muteBtn">
-                                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14M15.54 8.46a5 5 0 0 1 0 7.07"/></svg>
-                            </button>
-                            <input type="range" id="volumeSlider" min="0" max="1" step="0.05" value="1" style="width: 80px;">
-                            <span class="time-display"><span id="currentTimeDisplay">00:00</span> / <span id="durationDisplay">00:00</span></span>
-                        </div>
-                        <div class="controls-right">
-                            <button class="control-btn" id="speedBtn" style="font-family:'DM Mono'; font-size:14px;">1x</button>
-                            <button class="control-btn" id="pipBtn" title="Picture in Picture">
-                                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="18" height="18" rx="2" ry="2"/><rect x="12" y="14" width="7" height="5" rx="1" ry="1"/></svg>
-                            </button>
-                            <button class="control-btn" id="fullscreenBtn">
-                                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M8 3H5a2 2 0 0 0-2 2v3m18 0V5a2 2 0 0 0-2-2h-3m0 18h3a2 2 0 0 0 2-2v-3M3 16v3a2 2 0 0 0 2 2h3"/></svg>
-                            </button>
-                        </div>
-                    </div>
-                </div>
-            </div>
-            
-            <div class="player-info-bar">
-                <div class="info-left">
-                    <div style="font-family:'DM Mono'; color:var(--text-gray); font-size:12px; margin-bottom:8px;">Video Hub > <span id="breadcrumbTitle"><?= htmlspecialchars($filename) ?></span></div>
-                    <h1 class="syne-font" id="mainTitleDisplay">
-                        <span id="titleText"><?= htmlspecialchars($filename) ?></span>
-                    </h1>
-                </div>
-                <div class="info-right">
-                    <button class="btn btn-outline" id="playerShareBtn" title="Chia sẻ công khai" style="border-color:#333; color:white; padding:6px 12px; margin-right: 8px;">
-                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="margin-right:8px;"><path d="M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8"/><polyline points="16 6 12 2 8 6"/><line x1="12" y1="2" x2="12" y2="15"/></svg>
-                        Chia sẻ
-                    </button>
-                    <button class="edit-title-btn" id="editTitleBtn" title="Edit Title" style="display:inline-flex; align-items:center; gap:6px; font-size:14px; font-family:'DM Sans'; padding:6px 12px; border:1px solid #333; border-radius:4px; color:var(--text-gray);">
-                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
-                        Sửa Tên
-                    </button>
-                    <button class="btn btn-outline fav-toggle-btn" id="playerFavBtn" style="border-color:#333; color:white; padding:6px 12px;">
-                        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="margin-right:8px;"><path d="M20.84 4.61a5.5 5.5 0 0 0-7.78 0L12 5.67l-1.06-1.06a5.5 5.5 0 0 0-7.78 7.78l1.06 1.06L12 21.23l7.78-7.78 1.06-1.06a5.5 5.5 0 0 0 0-7.78z"/></svg>
-                        Yêu thích
-                    </button>
-                </div>
-            </div>
-        </div>
-        <div class="sidebar">
-            <h3>Đề xuất cho bạn</h3>
-            <div id="sidebarSuggests"></div>
-        </div>
+<header class="app-header">
+  <a href="index.php" class="icon-btn" aria-label="Về thư viện"><?= icon('back', 20) ?></a>
+  <a href="index.php" class="wordmark">VH<b>Hub</b></a>
+</header>
+
+<?php if ($resolvedPath === null): ?>
+<main class="library">
+  <div class="notice notice--error">
+    <h2>Không tìm thấy video này</h2>
+    <p>File có thể đã bị xóa, đổi tên trên máy, hoặc đường dẫn bị sửa. Danh sách trong thư viện luôn là bản mới nhất.</p>
+    <a class="btn" href="index.php">Về thư viện</a>
+  </div>
+</main>
+<?php else: ?>
+<div class="stage" id="stage">
+  <video id="video" preload="metadata" playsinline webkit-playsinline>
+    <source src="api.php?action=stream&amp;path=<?= rawurlencode($requestedPath) ?>" type="<?= htmlspecialchars($playerBoot['mime']) ?>">
+  </video>
+  <div class="stage-loading" aria-hidden="true"></div>
+  <div class="seek-flash seek-flash--back mono" id="flashBack" aria-hidden="true">−10s</div>
+  <div class="seek-flash seek-flash--fwd mono" id="flashFwd" aria-hidden="true">+10s</div>
+  <div class="stage-error" id="stageError" hidden role="alert">
+    <p id="stageErrorText"></p>
+    <a class="btn" href="api.php?action=stream&amp;path=<?= rawurlencode($requestedPath) ?>" download>Tải file về máy</a>
+  </div>
+
+  <div class="controls" id="controls">
+    <div class="seek" id="seek" role="slider" tabindex="0" aria-label="Tua video" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0" aria-valuetext="00:00">
+      <div class="seek-track">
+        <span class="seek-buffered" id="seekBuffered"></span>
+        <span class="seek-played" id="seekPlayed"></span>
+      </div>
+      <span class="seek-tip" id="seekTip">00:00</span>
     </div>
+    <div class="controls-row">
+      <button type="button" class="ctl" id="playBtn" aria-label="Phát"><span data-icon="play"><?= icon('play', 22) ?></span><span data-icon="pause" hidden><?= icon('pause', 22) ?></span></button>
+      <button type="button" class="ctl" id="muteBtn" aria-label="Tắt tiếng"><span data-icon="volume"><?= icon('volume', 20) ?></span><span data-icon="mute" hidden><?= icon('mute', 20) ?></span></button>
+      <label for="volume" class="visually-hidden">Âm lượng</label>
+      <input type="range" class="volume" id="volume" min="0" max="1" step="0.05" value="1">
+      <span class="time" id="timeText">00:00 / 00:00</span>
+      <span class="spacer"></span>
+      <button type="button" class="ctl ctl--text" id="speedBtn" aria-label="Tốc độ phát 1x">1x</button>
+      <button type="button" class="ctl ctl--roomy" id="pipBtn" aria-label="Xem cửa sổ nổi"><?= icon('pip', 20) ?></button>
+      <button type="button" class="ctl" id="fsBtn" aria-label="Toàn màn hình"><span data-icon="expand"><?= icon('expand', 20) ?></span><span data-icon="shrink" hidden><?= icon('shrink', 20) ?></span></button>
+    </div>
+  </div>
+</div>
 
-    <script>
-        const CURRENT_FILE = <?= json_encode($filename) ?>;
-        const CURRENT_PATH = <?= json_encode($path) ?>;
-        const CURRENT_EXT  = <?= json_encode($fileExt) ?>;
-        const CURRENT_MIME = <?= json_encode($mimeType) ?>;
+<main class="watch">
+  <section aria-labelledby="watchTitle">
+    <h1 class="watch-title" id="watchTitle"><?= htmlspecialchars($displayTitle) ?></h1>
+    <p class="watch-meta mono">
+      <?= htmlspecialchars(strtoupper($fileExt)) ?> · <span id="sizeText" data-bytes="<?= $fileSize ?>"></span> · thêm ngày <?= date('d/m/Y', $fileMtime) ?>
+    </p>
+    <div class="watch-actions">
+      <button type="button" class="btn" id="favBtn" aria-pressed="false"><?= icon('heart') ?><span>Yêu thích</span></button>
+      <button type="button" class="btn" id="shareBtn"><?= icon('share') ?><span>Copy link chia sẻ</span></button>
+      <button type="button" class="btn" id="renameBtn"><?= icon('pencil') ?><span>Đổi tên</span></button>
+    </div>
+    <p class="shortcuts mono">Phím tắt: Space phát/dừng · ← → tua 10s · ↑ ↓ âm lượng · F toàn màn hình · M tắt tiếng · 0–9 nhảy tới 0–90%</p>
+  </section>
+  <aside aria-labelledby="upNextTitle">
+    <h2 class="shelf-title" id="upNextTitle">Xem tiếp</h2>
+    <ol class="up-next" id="upNext"></ol>
+  </aside>
+</main>
 
-        // CẮT ĐUÔI: Giải phóng Socket ngay lập tức khi rời trang để không nghẽn mạng
-        window.addEventListener('beforeunload', () => {
-            const v = document.getElementById('videoPlayer');
-            if (v) {
-                v.pause();
-                // Xóa source để giải phóng socket ngay lập tức
-                v.querySelectorAll('source').forEach(s => s.removeAttribute('src'));
-                v.load();
-                v.remove();
-            }
-        });
-    </script>
-    <script src="assets/app.js?v=<?= APP_VER ?>"></script>
+<script id="playerBoot" type="application/json"><?= json_encode($playerBoot, JSON_HEX_TAG | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE) ?></script>
+<?php endif; ?>
+
+<?php require __DIR__ . '/partials/dialogs.php'; ?>
+<div class="toasts" id="toasts" role="status" aria-live="polite"></div>
+<script src="assets/app.js?v=<?= APP_VER ?>"></script>
 </body>
 </html>

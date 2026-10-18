@@ -10,12 +10,12 @@
 
 ## ✨ Tính năng nổi bật
 
--   **🎨 UI/UX Hiện đại:** Thiết kế theo phong cách Minimalist, sử dụng typography **Syne** & **DM Sans**, hỗ trợ Dark mode mặc định.
+-   **🎨 UI/UX Hiện đại:** Thiết kế theo phong cách Minimalist, giao diện tối, chữ **Archivo** + **JetBrains Mono**, thẻ video khung 3:4 hợp với video quay dọc.
 -   **📱 Tối ưu hóa Termux:** Khả năng xử lý 4-worker mượt mà trên điện thoại Android, tự động nhận diện bộ nhớ ngoài (`/storage/emulated/0/Videos`).
 -   **🖼️ Smart Thumbnails:** Tự động tạo ảnh thu nhỏ (thumbnails) cực nhanh bằng logic Canvas ngầm hoặc Server-side (FFmpeg).
 -   **⏯️ Player Chuyên nghiệp:** Trình phát video tùy chỉnh hỗ trợ Seek, điều chỉnh tốc độ (0.5x - 2.0x), Picture-in-Picture (PIP) và ghi nhớ tiến trình xem.
 -   **📂 Quản lý thông minh:** Các tab chế độ xem: Tất cả, Yêu thích, Lịch sử và Gợi ý. Cho phép đổi tên video trực tiếp trên giao diện web.
--   **🚀 Upload siêu lớn:** Hỗ trợ tải lên các tệp tin cực lớn (lên đến **10GB**) trực tiếp qua trình duyệt.
+-   **🚀 Upload siêu lớn:** Tải file tới **20 GB** (chỉnh `max_upload_bytes`), chia chunk 16 MB, tối đa 3 chunk song song, **tải tiếp sau khi mất mạng hoặc tải lại trang** (chọn lại đúng file), kiểm tra dung lượng trống trước khi tải, tự tạo thumbnail + `faststart` bằng FFmpeg sau khi tải xong.
 -   **⚙️ Tự động hóa CI/CD:** Tích hợp sẵn GitHub Actions giúp tự động Deploy code lên điện thoại qua Tailscale SSH ngay khi bạn nhấn Push.
 
 ---
@@ -59,14 +59,20 @@ Bây giờ hãy mở trình duyệt và truy cập: `http://localhost:8080`
 -   `index.php`: Giao diện thư viện video chính.
 -   `player.php`: Trình phát video tùy chỉnh.
 -   `api.php`: Backend xử lý danh sách, luồng video, thumbnails và quản lý tệp.
--   `config.php`: Cấu hình đường dẫn, giới hạn dung lượng và bảo mật.
+-   `config.php`: Cấu hình đường dẫn, giới hạn dung lượng và mật khẩu (không commit; copy từ `config.example.php`).
+-   `lib.php`: Helper dùng chung: kiểm tra đường dẫn video, secret, khóa file, JSON response.
+-   `partials/`: Icon SVG, font, các hộp thoại dùng chung.
 -   `scanner.php`: Công cụ quét video hiệu năng cao chạy dưới nền.
--   `assets/`: Chứa các file CSS/JS và loader.
+-   `assets/`: CSS và JS (một file `app.js`, không cần build).
 -   `.github/`: Chứa workflow CI/CD tự động hóa.
 
 ---
 
 ## 🛡️ Bảo mật
+
+-   Mật khẩu: biến môi trường `VHHUB_PASSWORD` hoặc sửa trong `config.php`. Đăng nhập sai 5 lần trong 15 phút sẽ bị khóa 15 phút theo IP.
+-   Secret ký cookie và link chia sẻ được sinh ngẫu nhiên lần đầu chạy, lưu ở `../.vhhub_secret` (ngoài thư mục web). Xóa file này = mọi người phải đăng nhập lại và mọi link chia sẻ cũ hết hiệu lực.
+-   nginx **bắt buộc** chặn truy cập trực tiếp `videos/`, `thumbnails/`, file ẩn (`.git`) và `*.json|*.log` — xem `nginx.conf.example`. Không dùng `php -S` để public ra Internet.
 
 Bạn có thể cấu hình mật khẩu truy cập trong file `config.php`:
 ```php

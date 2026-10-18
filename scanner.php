@@ -1,10 +1,14 @@
 <?php
+declare(strict_types=1);
+
 /**
  * scanner.php - Server-side thumbnail generator using FFmpeg
  */
 
 set_time_limit(0);
-$config = require __DIR__ . '/config.php';
+ini_set('memory_limit', '512M');
+require_once __DIR__ . '/lib.php';
+$config = vh_config();
 $videoDir      = $config['video_dir'];
 $scanDirs      = $config['scan_dirs'];
 $thumbDir      = $config['thumb_dir'];
@@ -12,13 +16,10 @@ $supportedExts = $config['supported_extensions'];
 $metadataFile  = __DIR__ . '/metadata.json';
 $titlesFile    = $config['titles_file'];
 
-if (!is_dir($thumbDir)) @mkdir($thumbDir, 0777, true);
+if (!is_dir($thumbDir) && !mkdir($thumbDir, 0770, true) && !is_dir($thumbDir)) throw new RuntimeException('Cannot create thumbnail directory');
 
 // Load titles
-$titles = [];
-if (file_exists($titlesFile)) {
-    $titles = json_decode(file_get_contents($titlesFile), true) ?? [];
-}
+$titles = vh_titles_read();
 
 $newMetadata = [];
 $processedCount = 0;
@@ -29,9 +30,11 @@ echo "Scanning videos...\n";
 foreach ($scanDirs as $dir) {
     if (!is_dir($dir)) continue;
     
-    $iter = new RecursiveIteratorIterator(
-        new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS)
+    $filter = new RecursiveCallbackFilterIterator(
+        new RecursiveDirectoryIterator($dir, FilesystemIterator::SKIP_DOTS),
+        static fn($entry): bool => !$entry->isDir() || !str_starts_with($entry->getFilename(), '.')
     );
+    $iter = new RecursiveIteratorIterator($filter);
 
     foreach ($iter as $file) {
         if (!$file->isFile()) continue;
@@ -98,8 +101,7 @@ foreach ($scanDirs as $dir) {
 }
 
 // Bust list cache
-$cacheFile = $thumbDir . DIRECTORY_SEPARATOR . '_list_cache.json';
-if (file_exists($cacheFile)) @unlink($cacheFile);
+vh_bust_list_cache();
 
 // Save metadata just in case, but API will scan too
 file_put_contents($metadataFile, json_encode($newMetadata, JSON_PRETTY_PRINT));

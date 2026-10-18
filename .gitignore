@@ -28,3 +28,6 @@ metadata.json
 vhhub_*
 userdata.json
 config.php
+data/
+.vhhub_secret
+.tmp-test/
