@@ -31,3 +31,4 @@ config.php
 data/
 .vhhub_secret
 .tmp-test/
+*.lock
