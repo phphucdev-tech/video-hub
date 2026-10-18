@@ -215,6 +215,10 @@ function vh_base_url(): string {
 
 function vh_spawn_background(string $shellScript): bool {
     if (PHP_OS_FAMILY === 'Windows' || !function_exists('exec')) return false;
-    exec('nohup sh -c ' . escapeshellarg($shellScript) . ' >/dev/null 2>&1 &', $output, $status);
+    // php-fpm defaults to clear_env=yes, so workers have no PATH and `ffmpeg`/`nohup` would never resolve.
+    // PHP_BINDIR is where Termux (and most distros) install ffmpeg alongside php.
+    $inheritedPath = getenv('PATH');
+    $searchPath = PHP_BINDIR . ':/usr/local/bin:/usr/bin:/bin' . ($inheritedPath ? ':' . $inheritedPath : '');
+    exec('PATH=' . escapeshellarg($searchPath) . ' nohup sh -c ' . escapeshellarg($shellScript) . ' >/dev/null 2>&1 &', $output, $status);
     return $status === 0;
 }
