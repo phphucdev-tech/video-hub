@@ -13,8 +13,9 @@ $videoDir      = $config['video_dir'];
 $scanDirs      = $config['scan_dirs'];
 $thumbDir      = $config['thumb_dir'];
 $supportedExts = $config['supported_extensions'];
-$metadataFile  = __DIR__ . '/metadata.json';
 $titlesFile    = $config['titles_file'];
+// Next to titles.json, so it follows the library when the store is moved out of the web root.
+$metadataFile  = dirname($titlesFile) . '/metadata.json';
 
 if (!is_dir($thumbDir) && !mkdir($thumbDir, 0770, true) && !is_dir($thumbDir)) throw new RuntimeException('Cannot create thumbnail directory');
 

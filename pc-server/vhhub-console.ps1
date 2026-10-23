@@ -19,11 +19,13 @@ $PhpExe        = Join-Path $XamppDir 'php\php.exe'
 $HttpdConf     = Join-Path $PSScriptRoot 'httpd-vh.conf'
 $CloudflaredExe = Join-Path $env:USERPROFILE 'cloudflared\cloudflared.exe'
 $TunnelConfig  = Join-Path $env:USERPROFILE '.cloudflared\config-vh.yml'
-$RuntimeDir    = Join-Path $ProjectDir 'data\apache'
-$SecretFile    = Join-Path $ProjectDir 'data\local.secret'
+# Must match VH_STORE in httpd-vh.conf. Kept outside the web root and locked to this Windows account.
+$StoreDir      = 'E:\VHHub-store'
+$RuntimeDir    = Join-Path $StoreDir 'apache'
+$SecretFile    = Join-Path $StoreDir 'local.secret'
 $AccessLog     = Join-Path $RuntimeDir 'access.log'
 $TunnelLog     = Join-Path $RuntimeDir 'tunnel.log'
-$VideoDir      = Join-Path $ProjectDir 'videos'
+$VideoDir      = Join-Path $StoreDir 'videos'
 
 $PublicUrl     = 'https://vh.example.com'
 $LocalUrl      = 'http://127.0.0.1:8088'
@@ -56,7 +58,8 @@ function Stop-VHHub {
 }
 
 function Assert-Prerequisites {
-    foreach ($path in @($HttpdExe, $PhpExe, $HttpdConf, $CloudflaredExe, $TunnelConfig)) {
+    # The store must already exist: creating it here would give it the open, inherited permissions of E:\.
+    foreach ($path in @($HttpdExe, $PhpExe, $HttpdConf, $CloudflaredExe, $TunnelConfig, $VideoDir)) {
         if (-not (Test-Path -LiteralPath $path)) { throw "Thiếu file: $path" }
     }
     New-Item -ItemType Directory -Force -Path $RuntimeDir | Out-Null
@@ -65,7 +68,7 @@ function Assert-Prerequisites {
     }
     $env:VHHUB_SECRET = (Get-Content -LiteralPath $SecretFile -Raw).Trim()
     # The list cache copied from the phone holds Android paths; rebuild it for this machine.
-    Remove-Item -LiteralPath (Join-Path $ProjectDir 'thumbnails\_list_cache.json') -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath (Join-Path $StoreDir 'thumbnails\_list_cache.json') -ErrorAction SilentlyContinue
 }
 
 function Start-Apache {

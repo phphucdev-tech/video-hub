@@ -26,15 +26,23 @@ if not errorlevel 1 (
   exit /b 1
 )
 
-rem Local secret for cookies and share links, kept in data\ (gitignored, blocked by dev-router.php).
-if not exist "data" mkdir "data"
-if not exist "data\local.secret" php -r "file_put_contents('data/local.secret', bin2hex(random_bytes(32)));"
-set /p VHHUB_SECRET=<"data\local.secret"
+rem Library, thumbnails, titles and secret live outside the web root (same store as pc-server\httpd-vh.conf).
+set "STORE_DIR=E:\VHHub-store"
+if not exist "%STORE_DIR%\videos" (
+  echo [VHHub] Khong thay %STORE_DIR%\videos. Thu muc nay phai duoc tao va khoa quyen truoc.
+  pause
+  exit /b 1
+)
+set "VHHUB_VIDEO_DIR=%STORE_DIR%\videos"
+set "VHHUB_THUMB_DIR=%STORE_DIR%\thumbnails"
+set "VHHUB_TITLES_FILE=%STORE_DIR%\titles.json"
+if not exist "%STORE_DIR%\local.secret" php -r "file_put_contents(getenv('STORE_DIR') . '/local.secret', bin2hex(random_bytes(32)));"
+set /p VHHUB_SECRET=<"%STORE_DIR%\local.secret"
 
 rem The list cache copied from the phone holds Android paths; rebuild it for this machine.
-if exist "thumbnails\_list_cache.json" del /q "thumbnails\_list_cache.json"
+if exist "%STORE_DIR%\thumbnails\_list_cache.json" del /q "%STORE_DIR%\thumbnails\_list_cache.json"
 
-echo [VHHub] Thu vien: %CD%\videos
+echo [VHHub] Thu vien: %VHHUB_VIDEO_DIR%
 echo [VHHub] Mo: http://127.0.0.1:%PORT%   (mat khau nhu tren dien thoai)
 if /i "%HOST%"=="0.0.0.0" echo [VHHub] Che do LAN: may khac mo http://^<IP may nay^>:%PORT%
 echo [VHHub] Dong cua so nay de tat server.
