@@ -592,9 +592,17 @@ function api_stream(): void {
     header('Cache-Control: private, max-age=3600');
     if (getenv('USE_NGINX') === '1') {
         $root = realpath(vh_config()['video_dir']);
-        $accel = $root !== false && str_starts_with($path, $root . DIRECTORY_SEPARATOR) ? '/internal_videos' . str_replace(DIRECTORY_SEPARATOR, '/', substr($path, strlen($root))) : null;
-        if ($accel === null && str_starts_with($path, '/storage/emulated/0/Videos/')) $accel = '/internal_storage' . substr($path, strlen('/storage/emulated/0/Videos'));
-        if ($accel !== null) { header('X-Accel-Redirect: ' . $accel); header('Content-Type: ' . $type); header('Accept-Ranges: bytes'); exit; }
+        $relative = null;
+        $location = null;
+        if ($root !== false && str_starts_with($path, $root . DIRECTORY_SEPARATOR)) [$location, $relative] = ['/internal_videos', str_replace(DIRECTORY_SEPARATOR, '/', substr($path, strlen($root)))];
+        elseif (str_starts_with($path, '/storage/emulated/0/Videos/')) [$location, $relative] = ['/internal_storage', substr($path, strlen('/storage/emulated/0/Videos'))];
+        if ($relative !== null) {
+            // nginx parses this header as a URI: a raw "?" would start a query string and "%xx" would be decoded.
+            header('X-Accel-Redirect: ' . $location . implode('/', array_map('rawurlencode', explode('/', $relative))));
+            header('Content-Type: ' . $type);
+            header('Accept-Ranges: bytes');
+            exit;
+        }
     }
     $size = filesize($path);
     if ($size === false || $size < 1) vh_error(404, 'not_found', 'Không tìm thấy video.');
