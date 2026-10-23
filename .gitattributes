@@ -1,0 +1,4 @@
+# Files executed or parsed on Linux (VM, Termux, WSL) must keep LF even when checked out on Windows.
+*.sh text eol=lf
+deploy/** text eol=lf
+nginx.conf.example text eol=lf
