@@ -20,7 +20,13 @@ Script không đụng tới thư viện và `/etc/vhhub/env`; nó từ chối ch
 
 Đổi mật khẩu web: sửa `VHHUB_PASSWORD` trong `/etc/vhhub/env` rồi `sudo systemctl restart php8.3-fpm`.
 
-Chuyển public về PC (dự phòng): `cloudflared tunnel route dns --overwrite-dns vh-pc vh.example.com`, rồi chạy `run-public.bat`.
+Chuyển public về PC (dự phòng), rồi chạy `run-public.bat`:
+
+```bat
+cloudflared --config "%USERPROFILE%\.cloudflared\config-vh.yml" tunnel route dns --overwrite-dns <TUNNEL_ID> vh.example.com
+```
+
+Luôn truyền `--config` của đúng tunnel: `~/.cloudflared/config.yml` mặc định khai báo một tunnel khác, và cloudflared ưu tiên nó hơn tham số trên dòng lệnh.
 
 ---
 
