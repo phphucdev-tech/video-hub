@@ -10,7 +10,8 @@
     blur: 'vhub_global_blur',
     volume: 'vhub_volume',
     listCache: 'vhhub_list_v2',
-    progressPrefix: 'video_progress_',
+    progressPrefix: 'vhub_progress:',
+    legacyProgressPrefix: 'video_progress_',
   };
   const HISTORY_LIMIT = 50;
   const CONTINUE_MIN_PCT = 3;
@@ -58,11 +59,11 @@
 
   const formatDate = (unixSeconds) => new Date(unixSeconds * 1000).toLocaleDateString('vi-VN');
 
-  function debounce(fn, waitMs) {
   // Server reads duration from the MP4/MOV header; other containers (and caches from older servers) send null.
   const durationClock = ({ duration }) => (Number(duration) > 0 ? formatTime(Number(duration)) : '');
   const durationBadge = (clock) => (clock ? `<span class="card-duration">${clock}</span>` : '');
 
+  function debounce(fn, waitMs) {
     let timerId = 0;
     return (...args) => {
       clearTimeout(timerId);
@@ -222,20 +223,35 @@
   };
 
   // Format "currentTime|duration" is kept from v1 so existing progress survives the upgrade.
+  // Keyed by file name like favorites and history: the absolute path changes whenever the library moves host.
   const progress = {
-    get(path) {
-      const raw = store.getRaw(KEYS.progressPrefix + path);
+    get(name) {
+      const raw = store.getRaw(KEYS.progressPrefix + name);
       if (!raw) return null;
       const [current, duration] = raw.split('|').map(Number);
       return Number.isFinite(current) ? { current, duration: Number.isFinite(duration) ? duration : 0 } : null;
     },
-    percent(path) {
-      const entry = progress.get(path);
+    percent(name) {
+      const entry = progress.get(name);
       return entry && entry.duration > 0 ? (entry.current / entry.duration) * 100 : 0;
     },
-    save: (path, current, duration) => store.set(KEYS.progressPrefix + path, `${current}|${duration}`),
-    clear: (path) => store.remove(KEYS.progressPrefix + path),
+    save: (name, current, duration) => store.set(KEYS.progressPrefix + name, `${current}|${duration}`),
+    clear: (name) => store.remove(KEYS.progressPrefix + name),
   };
+
+  // Folds v2 path-keyed entries ("E:\...\a.mp4", "/srv/.../a.mp4") into name keys once; the old keys are dropped,
+  // so later loads find nothing to do. When two paths share a name, the first one seen wins.
+  function migratePathProgress() {
+    let legacyKeys = [];
+    try { legacyKeys = Object.keys(localStorage).filter((key) => key.startsWith(KEYS.legacyProgressPrefix)); } catch (error) { return; }
+    legacyKeys.forEach((key) => {
+      const name = key.slice(KEYS.legacyProgressPrefix.length).split(/[\\/]/).pop();
+      const raw = store.getRaw(key);
+      if (name && raw !== null && store.getRaw(KEYS.progressPrefix + name) === null) store.set(KEYS.progressPrefix + name, raw);
+      store.remove(key);
+    });
+  }
+  migratePathProgress();
 
   function nameSimilarity(nameA, nameB) {
     const tokenize = (value) => value.toLowerCase().replace(/\.[^.]+$/, '').split(/[\s\-_.,()[\]]+/).filter((token) => token.length > 1);
@@ -351,7 +367,7 @@
       const favoriteNames = new Set(favorites.list());
       return state.videos
         .map((video) => {
-          const watched = progress.percent(video.path);
+          const watched = progress.percent(video.name);
           let score = watched > 90 ? -8 : 0;
           if (favoriteNames.has(video.name)) score += 1;
           recent.forEach((entry, rank) => { score += nameSimilarity(video.name, entry.name) * (3 - rank * 0.5); });
@@ -380,7 +396,7 @@
       const recency = new Map(watchHistory.list().map((entry) => [entry.name, entry.time]));
       return state.videos
         .filter((video) => {
-          const pct = progress.percent(video.path);
+          const pct = progress.percent(video.name);
           return pct >= CONTINUE_MIN_PCT && pct <= CONTINUE_MAX_PCT;
         })
         .sort((a, b) => (recency.get(b.name) || 0) - (recency.get(a.name) || 0))
@@ -390,7 +406,7 @@
     function cardHtml(video) {
       const title = displayTitle(video);
       const href = playerHref(video);
-      const pct = progress.percent(video.path);
+      const pct = progress.percent(video.name);
       const isFavorite = favorites.has(video.name);
       const isSelected = state.selected.has(video.name);
       const thumb = video.thumbnail_exists
@@ -398,6 +414,7 @@
         : '<span class="placeholder">Chưa có ảnh</span>';
       const watched = pct > 90 ? '<span class="card-watched">ĐÃ XEM</span>' : '';
       const bar = pct > 0 && pct <= 90 ? `<span class="card-progress"><span style="transform:scaleX(${(pct / 100).toFixed(3)})"></span></span>` : '';
+      const clock = durationClock(video);
       return `
         <article class="card${isSelected ? ' is-selected' : ''}" data-name="${escapeHtml(video.name)}">
           <button type="button" class="card-check" data-action="select" aria-pressed="${isSelected}" aria-label="Chọn ${escapeHtml(title)}">${CHECK_ICON}</button>
@@ -414,7 +431,6 @@
               <button type="button" class="icon-btn icon-btn--danger" data-action="delete" aria-label="Xóa">${ICONS.trash}</button>
             </div>
           </div>
-      const clock = durationClock(video);
         </article>`;
     }
 
@@ -1144,7 +1160,7 @@
     const controls = createPlaybackControls(video, stage, ui, boot);
     bindPlayerKeyboard(video, controls);
     bindWatchActions(boot);
-    persistProgress(video, boot.path);
+    persistProgress(video, boot.file);
     renderUpNext(boot);
   }
 
@@ -1363,15 +1379,15 @@
     });
   }
 
-  function persistProgress(video, path) {
+  function persistProgress(video, name) {
     let resumed = false;
     const save = () => {
       if (!Number.isFinite(video.duration) || video.currentTime <= 0) return;
-      if (video.currentTime / video.duration > CONTINUE_MAX_PCT / 100) progress.clear(path);
-      else progress.save(path, video.currentTime, video.duration);
+      if (video.currentTime / video.duration > CONTINUE_MAX_PCT / 100) progress.clear(name);
+      else progress.save(name, video.currentTime, video.duration);
     };
     video.addEventListener('loadedmetadata', () => {
-      const saved = progress.get(path);
+      const saved = progress.get(name);
       if (resumed || !saved || saved.current < 5 || saved.current > video.duration - 10) return;
       resumed = true;
       video.currentTime = saved.current;
@@ -1379,7 +1395,7 @@
     });
     const timer = setInterval(() => { if (!video.paused) save(); }, PROGRESS_SAVE_MS);
     video.addEventListener('pause', save);
-    video.addEventListener('ended', () => progress.clear(path));
+    video.addEventListener('ended', () => progress.clear(name));
     window.addEventListener('pagehide', () => {
       save();
       clearInterval(timer);
@@ -1427,7 +1443,7 @@
     }
     const picks = videos
       .filter((video) => video.name !== boot.file)
-      .map((video) => ({ video, score: nameSimilarity(boot.file, video.name) * 4 - (progress.percent(video.path) > 90 ? 2 : 0) + Math.random() * 0.3 }))
+      .map((video) => ({ video, score: nameSimilarity(boot.file, video.name) * 4 - (progress.percent(video.name) > 90 ? 2 : 0) + Math.random() * 0.3 }))
       .sort((a, b) => b.score - a.score)
       .slice(0, SUGGEST_LIMIT)
       .map(({ video }) => video);
