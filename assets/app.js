@@ -59,6 +59,10 @@
   const formatDate = (unixSeconds) => new Date(unixSeconds * 1000).toLocaleDateString('vi-VN');
 
   function debounce(fn, waitMs) {
+  // Server reads duration from the MP4/MOV header; other containers (and caches from older servers) send null.
+  const durationClock = ({ duration }) => (Number(duration) > 0 ? formatTime(Number(duration)) : '');
+  const durationBadge = (clock) => (clock ? `<span class="card-duration">${clock}</span>` : '');
+
     let timerId = 0;
     return (...args) => {
       clearTimeout(timerId);
@@ -398,11 +402,11 @@
         <article class="card${isSelected ? ' is-selected' : ''}" data-name="${escapeHtml(video.name)}">
           <button type="button" class="card-check" data-action="select" aria-pressed="${isSelected}" aria-label="Chọn ${escapeHtml(title)}">${CHECK_ICON}</button>
           <a class="card-thumb${video.thumbnail_exists ? ' is-pending' : ''}" href="${escapeHtml(href)}" tabindex="-1" aria-hidden="true">
-            ${thumb}${watched}<span class="card-badge">${escapeHtml(video.ext.toUpperCase())}</span>${bar}
+            ${thumb}${watched}<span class="card-badge">${escapeHtml(video.ext.toUpperCase())}</span>${durationBadge(clock)}${bar}
           </a>
           <div class="card-body">
             <a class="card-title" href="${escapeHtml(href)}" title="${escapeHtml(title)}">${escapeHtml(title)}</a>
-            <span class="card-meta mono">${formatBytes(video.size)} · ${formatDate(video.mtime)}</span>
+            <span class="card-meta mono">${clock ? `<span class="card-meta-duration">${clock} · </span>` : ''}${formatBytes(video.size)} · ${formatDate(video.mtime)}</span>
             <div class="card-actions">
               <button type="button" class="icon-btn" data-action="favorite" aria-pressed="${isFavorite}" aria-label="Yêu thích">${ICONS.heart}</button>
               <button type="button" class="icon-btn" data-action="share" aria-label="Copy link chia sẻ">${ICONS.share}</button>
@@ -410,6 +414,7 @@
               <button type="button" class="icon-btn icon-btn--danger" data-action="delete" aria-label="Xóa">${ICONS.trash}</button>
             </div>
           </div>
+      const clock = durationClock(video);
         </article>`;
     }
 
@@ -1428,7 +1433,7 @@
       .map(({ video }) => video);
     list.innerHTML = picks.map((video) => `
       <li><a href="${escapeHtml(playerHref(video))}">
-        <span class="card-thumb">${video.thumbnail_exists ? `<img src="${escapeHtml(thumbnailUrl(video.name))}" alt="" loading="lazy" decoding="async" class="is-loaded">` : '<span class="placeholder">Chưa có ảnh</span>'}</span>
+        <span class="card-thumb">${video.thumbnail_exists ? `<img src="${escapeHtml(thumbnailUrl(video.name))}" alt="" loading="lazy" decoding="async" class="is-loaded">` : '<span class="placeholder">Chưa có ảnh</span>'}${durationBadge(durationClock(video))}</span>
         <span><span class="up-next-title">${escapeHtml(displayTitle(video))}</span><span class="card-meta mono">${formatBytes(video.size)} · ${escapeHtml(video.ext.toUpperCase())}</span></span>
       </a></li>`).join('') || '<li class="mono">Chưa có video khác.</li>';
   }

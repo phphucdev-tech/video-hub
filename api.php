@@ -313,6 +313,74 @@ function api_postprocess(string $path, string $name): void {
     if (!vh_spawn_background(implode("\n", $commands))) error_log('Could not start video post-processing: ' . $path);
 }
 
+const API_ISO_MEDIA_EXTENSIONS = ['mp4', 'm4v', 'mov'];
+// Bounds the walk on a corrupt file; real files have a handful of top-level boxes and moov holds ~10 children.
+const API_MAX_BOXES_PER_LEVEL = 64;
+
+/** @return array{0:int,1:int}|null payload [start, end) of the first box of $type within [$start, $end) */
+function api_find_box($handle, string $type, int $start, int $end): ?array {
+    $offset = $start;
+    for ($walked = 0; $walked < API_MAX_BOXES_PER_LEVEL && $offset + 8 <= $end; $walked++) {
+        if (fseek($handle, $offset) !== 0) return null;
+        $header = fread($handle, 8);
+        if ($header === false || strlen($header) < 8) return null;
+        ['size' => $size, 'type' => $boxType] = unpack('Nsize/a4type', $header);
+        $headerLength = 8;
+        if ($size === 1) {
+            $largeSize = fread($handle, 8);
+            if ($largeSize === false || strlen($largeSize) < 8) return null;
+            $size = unpack('J', $largeSize)[1];
+            $headerLength = 16;
+        } elseif ($size === 0) {
+            $size = $end - $offset;
+        }
+        if ($size < $headerLength) return null;
+        if ($boxType === $type) return [$offset + $headerLength, min($offset + $size, $end)];
+        $offset += $size;
+    }
+    return null;
+}
+
+/** @return array{0:bool,1:string}|null [is version 1, first $length payload bytes] of a full box */
+function api_read_full_box($handle, array $box, int $length): ?array {
+    if (fseek($handle, $box[0]) !== 0) return null;
+    $payload = fread($handle, $length);
+    if ($payload === false || strlen($payload) < $length) return null;
+    return [ord($payload[0]) === 1, $payload];
+}
+
+// 32-bit "all ones" means unknown per ISO/IEC 14496-12; 0 is what fragmented files write in mvhd.
+function api_box_units(bool $isVersion1, string $payload, int $offset): int {
+    $units = $isVersion1 ? unpack('J', substr($payload, $offset, 8))[1] : unpack('N', substr($payload, $offset, 4))[1];
+    return !$isVersion1 && $units === 0xFFFFFFFF ? 0 : $units;
+}
+
+// Reads moov/mvhd straight from the file so the PC (no ffmpeg) and the phone report the same value; only box headers
+// are read, so a moov stored after a multi-GB mdat costs one seek, not a scan.
+function api_iso_media_duration(string $path, int $size): ?float {
+    $handle = @fopen($path, 'rb');
+    if ($handle === false) return null;
+    try {
+        $moov = api_find_box($handle, 'moov', 0, $size);
+        $mvhd = $moov === null ? null : api_find_box($handle, 'mvhd', $moov[0], $moov[1]);
+        $header = $mvhd === null ? null : api_read_full_box($handle, $mvhd, 32);
+        if ($header === null) return null;
+        [$isVersion1, $payload] = $header;
+        $timescale = unpack('N', substr($payload, $isVersion1 ? 20 : 12, 4))[1];
+        $units = api_box_units($isVersion1, $payload, $isVersion1 ? 24 : 16);
+        if ($units <= 0) {
+            // Fragmented MP4 (DASH downloads): the total lives in moov/mvex/mehd, in the same mvhd timescale.
+            $mvex = api_find_box($handle, 'mvex', $moov[0], $moov[1]);
+            $mehd = $mvex === null ? null : api_find_box($handle, 'mehd', $mvex[0], $mvex[1]);
+            $fragment = $mehd === null ? null : api_read_full_box($handle, $mehd, 12);
+            $units = $fragment === null ? 0 : api_box_units($fragment[0], $fragment[1], 4);
+        }
+        return $timescale > 0 && $units > 0 ? round($units / $timescale, 1) : null;
+    } finally {
+        fclose($handle);
+    }
+}
+
 function api_scan_videos(): array {
     $config = vh_config();
     $titles = vh_titles_read();
@@ -331,7 +399,9 @@ function api_scan_videos(): array {
                 if (!in_array($ext, $config['supported_extensions'], true) || isset($seen[$name])) continue;
                 $seen[$name] = true;
                 $thumb = $config['thumb_dir'] . '/' . md5($name);
-                $videos[] = ['name' => $name, 'path' => $file->getPathname(), 'size' => $file->getSize(), 'ext' => $ext, 'title_custom' => $titles[$name] ?? null, 'thumbnail_exists' => is_file($thumb . '.webp') || is_file($thumb . '.jpg'), 'mtime' => $file->getMTime()];
+                $size = $file->getSize();
+                $duration = in_array($ext, API_ISO_MEDIA_EXTENSIONS, true) ? api_iso_media_duration($file->getPathname(), $size) : null;
+                $videos[] = ['name' => $name, 'path' => $file->getPathname(), 'size' => $size, 'ext' => $ext, 'duration' => $duration, 'title_custom' => $titles[$name] ?? null, 'thumbnail_exists' => is_file($thumb . '.webp') || is_file($thumb . '.jpg'), 'mtime' => $file->getMTime()];
             }
         } catch (Throwable $exception) {
             error_log('Video scan failed: ' . $exception->getMessage());
@@ -346,7 +416,8 @@ function api_list_data(): array {
     if (is_file($cache)) {
         $raw = file_get_contents($cache);
         $videos = $raw === false ? null : json_decode($raw, true);
-        if (is_array($videos)) return $videos;
+        // Caches written before durations existed lack the key; rescanning once fills it without a manual purge.
+        if (is_array($videos) && ($videos === [] || array_key_exists('duration', $videos[0]))) return $videos;
     }
     $videos = api_scan_videos();
     api_directory(vh_config()['thumb_dir']);

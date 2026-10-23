@@ -216,11 +216,16 @@ select.field { padding-right: var(--space-6); appearance: none;
   animation: sweep 1.4s linear infinite;
 }
 .card:hover .card-thumb, .card:focus-within .card-thumb { border-color: var(--paper-faint); }
-.card-badge {
-  position: absolute; right: var(--space-1); bottom: var(--space-1);
-  padding: 1px var(--space-1); background: var(--scrim); color: var(--paper-dim);
-  font-family: var(--font-mono); font-size: 10px; letter-spacing: 0.06em;
+.card-badge, .card-duration {
+  position: absolute; right: var(--space-1);
+  padding: 1px var(--space-1); background: var(--scrim);
+  font-family: var(--font-mono); font-size: 10px;
 }
+/* Container moves up so the bottom corner carries the number people scan for: how long the clip runs. */
+.card-badge { top: var(--space-1); color: var(--paper-dim); letter-spacing: 0.06em; }
+/* Clears the 3px progress bar. */
+.card-duration { bottom: calc(var(--space-1) + 3px); color: var(--paper); font-weight: 500; font-variant-numeric: tabular-nums; }
+.card-meta-duration { display: none; }
 .card-progress { position: absolute; left: 0; right: 0; bottom: 0; height: 3px; background: rgba(236, 230, 218, 0.18); }
 .card-progress span { display: block; height: 100%; background: var(--accent); transform-origin: left; }
 .card-watched { position: absolute; left: var(--space-1); top: var(--space-1); padding: 1px var(--space-1); background: var(--accent); color: var(--accent-ink); font-family: var(--font-mono); font-size: 10px; font-weight: 500; }
@@ -257,6 +262,7 @@ select.field { padding-right: var(--space-6); appearance: none;
 .view-list .card-body, .view-text .card-body { flex: 1; padding-top: 0; }
 .view-list .card-title, .view-text .card-title { -webkit-line-clamp: 1; }
 .view-text .card-thumb { display: none; }
+.view-text .card-meta-duration { display: inline; }
 .view-text .card-check { position: static; flex-shrink: 0; }
 
 /* skeleton */
