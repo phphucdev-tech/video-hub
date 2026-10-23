@@ -1,4 +1,30 @@
-# Deploy Guide — Video Hub trên Termux
+# Deploy Guide
+
+## Máy chủ chính: OCI VM `e2-micro-1` (vh.example.com)
+
+| Thành phần | Vị trí |
+|---|---|
+| Code | `/srv/vhhub/app` (ubuntu:www-data, chỉ đọc với PHP) |
+| Thư viện | Block volume 100 GB mount `/srv/vhhub-store` (`videos/`, `thumbnails/`, `titles.json`, `local.secret`) |
+| Mật khẩu + secret | `/etc/vhhub/env` (root, 600), nạp vào php-fpm qua systemd drop-in |
+| Web | nginx `127.0.0.1:8080` → php8.3-fpm pool `vhhub` (ondemand, 4 worker); video gửi bằng X-Accel-Redirect |
+| Public | `cloudflared.service`, tunnel `vh-oci`. Firewall VM chỉ mở SSH (22) |
+
+Cấu hình nằm trong `deploy/oci/`. Deploy code + cấu hình (chạy trong WSL, key ở `~/.ssh/vhhub_oci`):
+
+```bash
+deploy/oci/deploy.sh
+```
+
+Script không đụng tới thư viện và `/etc/vhhub/env`; nó từ chối chạy nếu env thiếu mật khẩu hoặc secret.
+
+Đổi mật khẩu web: sửa `VHHUB_PASSWORD` trong `/etc/vhhub/env` rồi `sudo systemctl restart php8.3-fpm`.
+
+Chuyển public về PC (dự phòng): `cloudflared tunnel route dns --overwrite-dns vh-pc vh.example.com`, rồi chạy `run-public.bat`.
+
+---
+
+# Termux (điện thoại)
 
 ## Cách hoạt động
 

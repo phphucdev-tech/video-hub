@@ -1,0 +1,13 @@
+# Cloudflare tunnel for VHHub on the OCI VM (/etc/cloudflared/config.yml, run by cloudflared.service).
+# The credentials file is a secret: it is copied to the VM by hand and never committed.
+tunnel: <TUNNEL_ID>
+credentials-file: /etc/cloudflared/<TUNNEL_ID>.json
+
+ingress:
+  - hostname: vh.example.com
+    service: http://127.0.0.1:8080
+    originRequest:
+      connectTimeout: 30s
+      # Uploads: 16 MB chunks over slow mobile links need more than the default.
+      keepAliveTimeout: 120s
+  - service: http_status:404
