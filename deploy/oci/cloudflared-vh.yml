@@ -10,4 +10,7 @@ ingress:
       connectTimeout: 30s
       # Uploads: 16 MB chunks over slow mobile links need more than the default.
       keepAliveTimeout: 120s
+  # TV WebOS (tv-webos), systemd unit tv-webos on 127.0.0.1:8686. WebSockets pass through as-is.
+  - hostname: tv.example.com
+    service: http://127.0.0.1:8686
   - service: http_status:404
