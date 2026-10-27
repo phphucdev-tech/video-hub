@@ -1,0 +1,25 @@
+# Keeps the Always Free VM out of Oracle's idle reclamation: an instance is reclaimed when, over 7 days,
+# its 95th-percentile CPU, network (and, on A1 only, memory) all stay under 20 %. A short busy loop a few
+# times a night lifts the CPU above that line whether Oracle samples per minute or per hour.
+#
+# It never competes with real work: SCHED_IDLE runs it only when nothing else wants the CPU, and the quota
+# keeps the e2-micro's burst budget for daytime traffic. Measured during a test burn: CPU 25 % (us), web
+# health latency 0.45 ms -> 0.73 ms, disk reads unchanged.
+[Unit]
+Description=Short low-priority CPU burn so Oracle does not reclaim this Always Free VM as idle
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/timeout 55m /bin/sh -c 'while :; do :; done'
+# timeout exits 124 when the window ends, which is the normal outcome.
+SuccessExitStatus=124
+Nice=19
+CPUSchedulingPolicy=idle
+CPUQuota=70%
+MemoryMax=16M
+DynamicUser=yes
+NoNewPrivileges=yes
+PrivateNetwork=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes

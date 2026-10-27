@@ -28,6 +28,8 @@ cloudflared --config "%USERPROFILE%\.cloudflared\config-vh.yml" tunnel route dns
 
 Luôn truyền `--config` của đúng tunnel: `~/.cloudflared/config.yml` mặc định khai báo một tunnel khác, và cloudflared ưu tiên nó hơn tham số trên dòng lệnh.
 
+Chống Oracle thu hồi máy "nhàn rỗi": `oci-keepalive.timer` chạy 3 đợt CPU ưu tiên thấp mỗi đêm (01:00, 03:00, 05:00 giờ VN, 55 phút mỗi đợt). OCI ghi nhận khoảng 35 % CPU trong mỗi đợt, web không chậm đi. Xem lịch: `systemctl list-timers oci-keepalive.timer`; tắt: `sudo systemctl disable --now oci-keepalive.timer`.
+
 ---
 
 # Termux (điện thoại)

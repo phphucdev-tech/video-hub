@@ -1,0 +1,12 @@
+# Three 55-minute windows a night (VM clock is UTC): 01:00, 03:00 and 05:00 in Vietnam, when nobody streams.
+# 3 of 24 hours = 12.5 % of the week above 20 % CPU, well past the 5 % the 95th percentile needs, while the
+# daily average stays under the e2-micro's 1/8 OCPU baseline. The gaps let the burst budget refill.
+[Unit]
+Description=Nightly anti-idle CPU windows for the Always Free VM
+
+[Timer]
+OnCalendar=*-*-* 18,20,22:00:00
+AccuracySec=1min
+
+[Install]
+WantedBy=timers.target
